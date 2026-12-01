@@ -130,6 +130,14 @@ See the full lifecycle guide at: https://github.com/g-digital-by-Garrigues/MCP_M
 | `signature_request_resend` | Sends the signing invitation again to every signatory and validator of a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED (observers are not messaged again) and clears their bounced-email flag. Use it after fixing a bounced or mistyped email with signature_participant_update, or when a signer lost the invitation. This messages real people: confirm with your user before calling it. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body. |
 | `signature_request_close` | Closes a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED, ending the signing process before every signatory has signed. Irreversible: confirm with your user first. Asynchronous: the request moves to CLOSING and the platform finishes the close afterwards, so poll signature_request_get until the status is no longer CLOSING. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body. |
 
+### Retired operations
+
+These are no longer offered when you add the node to a workflow. A node you saved while they existed keeps them: n8n runs every node on the node version it was built with.
+
+| Operation | Kept up to node version | Description |
+|---|---|---|
+| `case_file_delete` | 1 | Deletes a case file and everything filed inside it — evidence groups, dossiers, notifications and their certificates. Irreversible, with no confirmation step and no recycle bin. Requires: caseFileId. Returns no body (HTTP 204); confirm with case_file_list. Do not call it to 'clean up' unless the user asked for that case file to be destroyed. |
+
 ## Credentials
 
 This node requires a "GoCertius API" credential with the following fields:
@@ -141,6 +149,18 @@ This node requires a "GoCertius API" credential with the following fields:
 > **Need credentials?** Sign up or log in at [https://www.gocertius.io](https://www.gocertius.io).
 
 ## Upgrading
+
+### From 2.1.1
+
+**Nothing to do.** The node now has two versions and n8n chooses between them for you:
+a node already in one of your workflows stays on version 1, and a node you add from
+now on is version 2. The only difference is **Case File → Delete Case File**: version
+1 has it, version 2 does not offer it.
+
+If one of your workflows had that operation, 2.1.0 and 2.1.1 showed the node as
+invalid. After this update it is valid again. The delete itself is still refused by
+GoCertius — see "From 2.0.x" below — so that step fails when it runs, as it did in
+2.0.0.
 
 ### From 2.1.0
 
@@ -159,10 +179,10 @@ boxes, activate it, follow the signatories' progress, and download the signed do
 and its certificate. It needs the signatures permit on your account; configurable
 signing sequences and validators also depend on your company's plan.
 
-**One operation is gone: Case File → Delete Case File.** GoCertius refuses it to
-User Key credentials, which is the only kind this connector has used since 2.0.0, so
-it could not succeed. If a saved workflow still contains it, that node no longer has
-a valid operation: remove it, or delete the case file in the GoCertius web app.
+**Case File → Delete Case File is no longer offered on new nodes.** GoCertius refuses
+it to User Key credentials, which is the only kind this connector has used since
+2.0.0, so it could not succeed. A node you already saved with it keeps the operation,
+and GoCertius keeps refusing it. To delete a case file, use the GoCertius web app.
 
 **Not in the connector, by design:** the one-call signature helper (it takes a file,
 which this connector does not handle) and the two one-call notification helpers. Chain
