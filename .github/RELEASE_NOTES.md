@@ -1,20 +1,35 @@
-# GoCertius MCP v2.1.1
+# GoCertius MCP v2.1.2
 
 A fix for the n8n connector. **The MCP server is unchanged from 2.1.0**: nothing to do
 for a server deployment — Docker image, npx or any MCP client.
 
 ## Fixed in the n8n connector
 
-Fields that take JSON — the filter, order and page of every list operation, signature
-coordinates, the evidence IDs linked to a dossier, and the bulk add of receivers or
-participants — were sent to the API as plain text when you typed the value into the
-field, and the API refused it. A value written as an expression (`{{ ... }}`) was not
-affected. From 2.1.1 a typed value is read as JSON, and a value that is not valid JSON
-stops the node with a message that names the field instead of reaching the API.
+**A workflow that uses Case File → Delete Case File keeps it.** 2.1.0 removed that
+operation from the node outright, so a node saved with it was left without a valid
+operation. The node now has two versions. A node already in a workflow stays on
+version 1, which has Delete Case File as before. A node you add from now on is
+version 2, which does not offer it. Every other operation and field is the same on
+both.
+
+The documentation link on the **GoCertius API** credential now opens the Credentials
+section of the connector's README. It used to open the GoCertius home page.
 
 ## Upgrading the n8n connector
 
 <!-- N8N_UPGRADE -->
+### From 2.1.1
+
+**Nothing to do.** The node now has two versions and n8n chooses between them for you:
+a node already in one of your workflows stays on version 1, and a node you add from
+now on is version 2. The only difference is **Case File → Delete Case File**: version
+1 has it, version 2 does not offer it.
+
+If one of your workflows had that operation, 2.1.0 and 2.1.1 showed the node as
+invalid. After this update it is valid again. The delete itself is still refused by
+GoCertius — see "From 2.0.x" below — so that step fails when it runs, as it did in
+2.0.0.
+
 ### From 2.1.0
 
 **Nothing to do.** JSON fields you type into the node — list filter, order and page,
@@ -32,10 +47,10 @@ boxes, activate it, follow the signatories' progress, and download the signed do
 and its certificate. It needs the signatures permit on your account; configurable
 signing sequences and validators also depend on your company's plan.
 
-**One operation is gone: Case File → Delete Case File.** GoCertius refuses it to
-User Key credentials, which is the only kind this connector has used since 2.0.0, so
-it could not succeed. If a saved workflow still contains it, that node no longer has
-a valid operation: remove it, or delete the case file in the GoCertius web app.
+**Case File → Delete Case File is no longer offered on new nodes.** GoCertius refuses
+it to User Key credentials, which is the only kind this connector has used since
+2.0.0, so it could not succeed. A node you already saved with it keeps the operation,
+and GoCertius keeps refusing it. To delete a case file, use the GoCertius web app.
 
 **Not in the connector, by design:** the one-call signature helper (it takes a file,
 which this connector does not handle) and the two one-call notification helpers. Chain
