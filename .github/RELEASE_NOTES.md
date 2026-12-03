@@ -1,32 +1,37 @@
-# GoCertius MCP v2.1.2
+# GoCertius MCP v2.1.3
 
-A fix for the n8n connector. **The MCP server is unchanged from 2.1.0**: nothing to do
+A release for the n8n connector. **The MCP server is unchanged from 2.1.0**: nothing to do
 for a server deployment — Docker image, npx or any MCP client.
 
-## Fixed in the n8n connector
+## Changed in the n8n connector
 
-**A workflow that uses Case File → Delete Case File keeps it.** 2.1.0 removed that
-operation from the node outright, so a node saved with it was left without a valid
-operation. The node now has two versions. A node already in a workflow stays on
-version 1, which has Delete Case File as before. A node you add from now on is
-version 2, which does not offer it. Every other operation and field is the same on
-both.
+**The connector has its own repository:**
+[g-digital-by-Garrigues/n8n-nodes-gocertius](https://github.com/g-digital-by-Garrigues/n8n-nodes-gocertius).
+The npm package is published from there from this version on. It keeps its name,
+`@g-digital/n8n-nodes-gocertius`, so an installed node updates as usual.
 
-The documentation link on the **GoCertius API** credential now opens the Credentials
-section of the connector's README. It used to open the GoCertius home page.
+Nothing changes in what the node does: same operations, same fields, same credential.
+Some texts read better in n8n — the node description, the description of two
+operations, and the documentation links, which now open the connector's own README.
 
 ## Upgrading the n8n connector
 
 <!-- N8N_UPGRADE -->
+### From 2.1.2
+
+**Nothing to do.** Same operations, same fields, same credential. A few descriptions
+were reworded, and the documentation links on the node and on the credential now open
+this README.
+
 ### From 2.1.1
 
-**Nothing to do.** The node now has two versions and n8n chooses between them for you:
+**Nothing to do.** The node has two versions and n8n chooses between them for you:
 a node already in one of your workflows stays on version 1, and a node you add from
 now on is version 2. The only difference is **Case File → Delete Case File**: version
 1 has it, version 2 does not offer it.
 
 If one of your workflows had that operation, 2.1.0 and 2.1.1 showed the node as
-invalid. After this update it is valid again. The delete itself is still refused by
+invalid. From 2.1.2 it is valid again. The delete itself is still refused by
 GoCertius — see "From 2.0.x" below — so that step fails when it runs, as it did in
 2.0.0.
 
@@ -71,6 +76,6 @@ Both fields are required:
 
 | Field | Value |
 |---|---|
-| **API Base URL** (`MCP_API_BASE_URL`) | The GoCertius API root you connect to. |
-| **User Key** (`MCP_AUTH_USER_KEY`) | Your long-lived user key. Replaces the e-mail/password pair. |
+| **API Base URL** | The GoCertius API root you connect to. |
+| **User Key** | Your long-lived user key. Replaces the e-mail/password pair. |
 <!-- /N8N_UPGRADE -->

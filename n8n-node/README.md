@@ -1,8 +1,24 @@
 # GoCertius — n8n connector
 
-> GoCertius MCP: evidence, simple and two-factor advanced e-signature, dossiers, notifications, chats.
+**Digital Trust services for your n8n workflows and AI agents.** GoCertius turns photos, videos, chats and documents into electronic evidence with legal validity, and lets you sign and notify with the same guarantees. Every step is a native n8n operation.
 
-Install this connector and use GoCertius operations as steps inside any n8n workflow. Each operation maps to one capability of the underlying GoCertius platform.
+## What you can automate
+
+- **Certified evidence.** Prove that a photo, a video or any file is authentic and has not been altered since it was captured.
+- **Dossiers.** Gather the evidence of a matter under a single certificate, ready to share.
+- **E-signature.** Send documents for simple or two-factor advanced signature, follow each signatory, and collect the signed document with its certificate.
+- **Certified notifications.** Deliver a notice and keep a delivery certificate for every recipient.
+- **Certified chats.** Keep a certified record of a Telegram conversation: every message, every file, every action.
+
+Use the operations one by one in your own workflows, or hand the connector to an n8n AI Agent and let it run the whole process.
+
+## Why GoCertius
+
+- **Legal validity, not just a log.** GoCertius seals your evidence with a qualified timestamp, regulated by the European eIDAS regulation, with full legal effect across the European Union and the United Kingdom.
+- **A qualified provider behind it.** GoCertius is a product of [EADTrust](https://www.eadtrust.eu), a qualified trust service provider under eIDAS, designed by g-digital, the digital business of Garrigues.
+- **Recognised by the industry.** Disruptive Technology of the Year at the European Legal Innovation & Technology Awards, by Law.com.
+
+[Get your GoCertius account](https://www.gocertius.io) and bring certified trust into your automations.
 
 ## Install (self-hosted n8n)
 
@@ -16,7 +32,7 @@ Then restart n8n. The node will appear in the Nodes panel under "GoCertius".
 
 For AI-driven automation, configure an **n8n AI Agent node** with the following system prompt. It covers all lifecycle workflows: evidence creation, certified notifications, signature processes, dossier certification, and certified chats.
 
-**→ Full system prompt and workflow guide:** [`@g-digital/n8n-agent-system-prompt`](https://www.npmjs.com/package/@g-digital/mcp-gocertius) — see the `docs/n8n-agent-workflows/gocertius-ead-system-prompt.md` in [MCP_Market_Distribution](https://github.com/g-digital-by-Garrigues/MCP_Market_Distribution/blob/main/docs/n8n-agent-workflows/gocertius-ead-system-prompt.md).
+**→ Full system prompt and workflow guide:** [`docs/ai-agent-system-prompt.md`](./docs/ai-agent-system-prompt.md).
 
 ### Quick system prompt snippet
 
@@ -28,7 +44,7 @@ UUID generation: generate UUID v4 for all `id` fields you must supply.
 IDs from responses: never invent path parameters — always use values returned by previous tool calls.
 Async operations: after evidence_seal, dossier_certify, signature activation, and chat certification — poll the corresponding list/status tool until the terminal state is reached before proceeding.
 File uploads: when a tool returns uploadFileUrl or url, PUT the file bytes there with a separate HTTP Request node before calling the next step.
-See the full lifecycle guide at: https://github.com/g-digital-by-Garrigues/MCP_Market_Distribution/blob/main/docs/n8n-agent-workflows/gocertius-ead-system-prompt.md
+See the full lifecycle guide at: https://github.com/g-digital-by-Garrigues/n8n-nodes-gocertius/blob/main/docs/ai-agent-system-prompt.md
 ```
 
 ## Operations
@@ -46,7 +62,7 @@ See the full lifecycle guide at: https://github.com/g-digital-by-Garrigues/MCP_M
 | `evidence_group_delete` | Deletes (discards) an evidence group. Irreversible. The platform refuses it when the group is CLOSING or already discarded, when the group is OPEN and any of its evidences is COMPLETED, and when the group is CLOSED (sealed) and holds no evidence at all or any evidence other than capture-metadata records: in practice neither a sealed group with real evidence nor an empty sealed group can be deleted. When it succeeds, the group's evidences go with it. Requires: case_file_create → caseFileId and evidence_group_create → evidenceGroupId, passed as ID. Returns no body. |
 | `evidence_download_url` | Returns a download URL for the file of one evidence, in the field downloadFileUrl. Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId, and evidence_create → evidenceId passed as ID; the evidence must belong to that case file. Use it to hand the certified file back to your user. |
 | `evidence_update` | Changes the title of one evidence, or its relevant flag. Evidences are created relevant (true); set relevant=false to leave one out of dossier_group_certify called without evidenceIds, which certifies only the group's relevant evidences. Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId, and evidence_create → evidenceId passed as ID; title and relevant are both optional. Returns no body; confirm with evidence_get, which shows relevant. |
-| `evidence_delete` | Deletes one evidence (a logical delete). Irreversible from the MCP. The platform allows it only when the evidence is COMPLETED, is still waiting for its file (INTERNAL custody, bytes not uploaded yet), or a required timestamp ended in ERROR; it refuses while the evidence is being processed and when it is under, or entering, qualified archiving. Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId, and evidence_create → evidenceId passed as ID. Returns no body. |
+| `evidence_delete` | Deletes one evidence (a logical delete). Irreversible from this connector. The platform allows it only when the evidence is COMPLETED, is still waiting for its file (INTERNAL custody, bytes not uploaded yet), or a required timestamp ended in ERROR; it refuses while the evidence is being processed and when it is under, or entering, qualified archiving. Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId, and evidence_create → evidenceId passed as ID. Returns no body. |
 | `dossier_create` | Creates a DRAFT dossier, whose certificate (a PDF) covers the evidences you link to it. Requires: case_file_create → caseFileId. Generate a UUID v4 for `ID`: the API returns no body, so that `ID` IS the dossierId. Then link evidence with dossier_evidence_link (every linked evidence must be COMPLETED; the API does not require its group to be sealed, but sealing it first (evidence_seal) is advised) and certify with dossier_certify. For one evidence group, dossier_group_certify does all three in one call. |
 | `dossier_update` | Updates the metadata of an existing dossier (name, template fields, expiry). Requires: dossier_create → dossierId, caseFileId. Only available while dossier is in DRAFT status. |
 | `dossier_certify` | Certifies a DRAFT dossier, generating its certificate (403 if not DRAFT; also 403 if you are not the dossier's owner or lack the editor role on the case file). Requires: dossierId, caseFileId, and at least one evidence linked with dossier_evidence_link, all COMPLETED and no more than the platform's maximum, else 409. ASYNC: DRAFT → CERTIFYING → CERTIFIED, or back to DRAFT if certification fails (then call it again); poll dossier_get until CERTIFIED, then download with dossier_document_url. For one evidence group, dossier_group_certify creates and certifies in one call. |
@@ -100,7 +116,7 @@ See the full lifecycle guide at: https://github.com/g-digital-by-Garrigues/MCP_M
 | `chat_list` | Lists the certified chats of one case file. Requires: case_file_create → caseFileId (chats live in the user's personal case file). Optional filters: filter.search (free text), filter.service (Telegram), filter.status, filter.createdFrom and filter.createdUntil (creation-date range, ISO 8601), filter.ID (one chat's ID). Status: creating — just created, waiting for the messaging platform to confirm it; until then its messages, participants, invitation URL and certificates answer 404; active — confirmed and usable; inactive — defined by the API but not set by the current platform version. order.title or order.createdAt sorts ASC or DESC; page.number (from 1) and page.size (up to 100, default 20) paginate. Returns { data, meta }; use an item's ID as chatId in chat_get, chat_message_list and chat_certificate_create. |
 | `chat_message_list` | Lists the messages the GoCertius bot recorded in one chat, so you can pick the range to certify. Requires: case_file_create → caseFileId and chat_list or chat_create → chatId. Optional filters: filter.writtenFrom and filter.writtenTo (ISO 8601 date-time); order.writtenAt sorts ASC or DESC; page.number and page.size (up to 100) paginate. Returns { data, meta }. Then call chat_certificate_create with chatMessagesFrom at or after the chat's registeredAt (see chat_get). |
 | `chat_participant_list` | Lists the participants of one chat. Requires: case_file_create → caseFileId and chat_list or chat_create → chatId. Optional filter.ID narrows to one participant; page.number and page.size (up to 100) paginate. Returns { data, meta }. Use it to confirm who joined the Telegram group before certifying the conversation with chat_certificate_create. |
-| `session_login` | Forces this MCP server to re-authenticate: it re-exchanges its configured user key (MCP_AUTH_USER_KEY) for a fresh session token and reports the userId and expiry. Takes no parameters or credentials. Auth is automatic: call this only to force a re-login or after a 401, never in a loop. If the server holds no credential of its own (none configured, or you sent your own Bearer token) it returns an error naming MCP_AUTH_USER_KEY. |
+| `session_login` | Not needed in n8n: the node signs in on its own with the credential's User Key every time it runs. |
 | `profile_get` | Returns the authenticated user's own profile. It identifies the caller from the session token alone — no email or any other input needed — so it works on every deployment, including a per-request Bearer one. Its `ID` field IS your userId (UUID): the value required by case_file_list and every /users/{userId}/... operation. Prefer this over session_info when you need the userId: it is the canonical source. Also returns companyId (needed to subscribe to the notifications SSE stream) and defaultCaseFileId (the personal case file — the one chats must use). Also returns `permit`, a set of booleans — { evidences, idVerifications, notifications, chats, signatures } — that says which tool families this account may use at all: a false entry means every tool in that family returns 403 regardless of inputs, and no retry or different argument will help. Read it before calling into a family for the first time. Note that a family with no tools in this server will read false and that is expected, not a misconfiguration. No parameters. |
 | `signature_group_create` | Creates a signing-order group for a CONFIGURABLE signature request in DRAFT (403 otherwise). type: Document (a round of documents; its ID is the groupId for signature_request_add_document), Signatory (a round of signatories; the groupId for signature_participant_create) or DocumentSignatory (links one document to a round; needs documentId). Creating a CONFIGURABLE request pre-creates a Document and a Signatory group at index 1: use them for the first document and signatory (read their IDs with signature_group_list) and create only the additional rounds (index 2, 3…). Add participants with linkToAllDocuments:true (signature_participant_create; the bulk call links them itself) so DocumentSignatory groups are generated at the right index; without it they stay unlinked to documents and signature_coordinate_set fails with 'Signatory not found'. |
 | `signature_group_list` | Lists all signing order groups of a CONFIGURABLE signature request (403 for any other sequence). Returns ID, type (Document/Signatory/DocumentSignatory), index, and documentId for each group. On a CONFIGURABLE request, call it right after signature_request_create to retrieve the pre-created index:1 group IDs before adding documents or participants. |
@@ -145,20 +161,26 @@ This node requires a "GoCertius API" credential with the following fields:
 | Field | Description | Required? | Secret? |
 |---|---|---|---|
 | `API Base URL` | The GoCertius API root. Pre-filled with the production host; change it only to reach another environment. | yes | no |
-| `MCP_AUTH_USER_KEY` | Long-lived GoCertius user key, exchanged automatically for a short-lived session token. Use it for headless or automated access instead of an account password. (See https://www.gocertius.io for credential acquisition.) | yes | yes |
+| `User Key` | Long-lived GoCertius user key, exchanged automatically for a short-lived session token. Use it for headless or automated access instead of an account password. (See https://www.gocertius.io for credential acquisition.) | yes | yes |
 > **Need credentials?** Sign up or log in at [https://www.gocertius.io](https://www.gocertius.io).
 
 ## Upgrading
 
+### From 2.1.2
+
+**Nothing to do.** Same operations, same fields, same credential. A few descriptions
+were reworded, and the documentation links on the node and on the credential now open
+this README.
+
 ### From 2.1.1
 
-**Nothing to do.** The node now has two versions and n8n chooses between them for you:
+**Nothing to do.** The node has two versions and n8n chooses between them for you:
 a node already in one of your workflows stays on version 1, and a node you add from
 now on is version 2. The only difference is **Case File → Delete Case File**: version
 1 has it, version 2 does not offer it.
 
 If one of your workflows had that operation, 2.1.0 and 2.1.1 showed the node as
-invalid. After this update it is valid again. The delete itself is still refused by
+invalid. From 2.1.2 it is valid again. The delete itself is still refused by
 GoCertius — see "From 2.0.x" below — so that step fails when it runs, as it did in
 2.0.0.
 
@@ -203,8 +225,8 @@ Both fields are required:
 
 | Field | Value |
 |---|---|
-| **API Base URL** (`MCP_API_BASE_URL`) | The GoCertius API root you connect to. |
-| **User Key** (`MCP_AUTH_USER_KEY`) | Your long-lived user key. Replaces the e-mail/password pair. |
+| **API Base URL** | The GoCertius API root you connect to. |
+| **User Key** | Your long-lived user key. Replaces the e-mail/password pair. |
 
 ## Use as an AI Agent tool
 

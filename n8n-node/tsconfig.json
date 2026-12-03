@@ -17,6 +17,7 @@
   },
   "include": [
     "nodes/**/*",
+    "nodes/**/*.json",
     "credentials/**/*",
     "index.ts"
   ],
