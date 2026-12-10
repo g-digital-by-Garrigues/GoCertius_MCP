@@ -1,13 +1,13 @@
 ---
 name: gocertius-suite-api
-version: 1.1.0
-updated: 2026-11-26
-description: 'Integration guide for the GoCertius / EAD Enterprise Suite REST API (one shared spec, two deployments). Covers authentication (long-lived user keys — the recommended flow — and password sessions), the case-file resource model incl. case-file update, and the exact ordered call sequences for evidence capture (incl. resumable large-file uploads on EAD Enterprise Suite, and evidence / evidence-group maintenance), dossier certification, e-signature (simple (interposition), advanced and with certificate; both deployments) incl. downloading the signed document + completion certificate, certified notifications (email/WhatsApp) incl. delivery certificates, and certified chats (incl. listing chats, messages and participants) — plus enums, options, and known gotchas. Use when writing or debugging any code that talks to this API directly.'
+version: 1.2.0
+updated: 2026-12-10
+description: 'Integration guide for the GoCertius / EAD Enterprise Suite REST API (one shared spec, two deployments). Covers authentication (long-lived user keys — the recommended flow — and password sessions), the case-file resource model incl. case-file update, and the exact ordered call sequences for evidence capture (incl. resumable large-file uploads on EAD Enterprise Suite, and evidence / evidence-group maintenance), dossier certification, e-signature (simple (interposition), advanced and with certificate; both deployments) incl. downloading the signed document + completion certificate, certified notifications (email/WhatsApp) incl. delivery certificates, and certified chats (incl. listing chats, messages and participants) — plus the company events stream (Server-Sent Events: how to subscribe, every event and its payload), enums, options, and known gotchas. Use when writing or debugging any code that talks to this API directly.'
 ---
 
 # GoCertius / EAD Enterprise Suite — API Integration Guide
 
-> **Skill version 1.1.0 — updated 2026-11-26.** See the [Changelog](#changelog) at the end. Authentication facts about the REST API are stated as of 2026-07-18; the user-key endpoints are being promoted to production (see §1). The 2026-11-26 revision adds e-signature on GoCertius, case-file update, large-file uploads, evidence and evidence-group maintenance, and chat listing.
+> **Skill version 1.2.0 — updated 2026-12-10.** See the [Changelog](#changelog) at the end. Authentication facts about the REST API are stated as of 2026-07-18; the user-key endpoints are being promoted to production (see §1). The 2026-11-26 revision adds e-signature on GoCertius, case-file update, large-file uploads, evidence and evidence-group maintenance, and chat listing. The 2026-12-10 revision adds the events stream (§2).
 
 GoCertius and EAD Enterprise Suite are the **same API** behind two deployments. They share one OpenAPI contract and differ only in base URL and **which products each deployment has enabled**. Everything in this guide applies to both, but check the product table below before calling an endpoint — a resource that isn't enabled on your deployment won't work.
 
@@ -156,7 +156,7 @@ curl -s "$BASE/profile" -H "Authorization: Bearer $JWT"
 ```
 
 - **`id` is your `userId`** — the value the `/users/{userId}/...` routes expect.
-- Also returns `companyId` (needed to subscribe to the notifications SSE stream `/notifications/sse/{companyId}`), `defaultCaseFileId` (your personal case file — the one certified chats must use), and `loginInfo.type`.
+- Also returns `companyId` (needed to subscribe to the events stream `/notifications/sse/{companyId}`, §2), `defaultCaseFileId` (your personal case file — the one certified chats must use), and `loginInfo.type`.
 - **Use `/profile`, not `/session-info/{email}`, to answer "who am I".** `/session-info` is keyed on an email and only reports the *account type*; it is useless on the user-key flow, which has no email. `/profile` works identically on both flows.
 
 > ✅ **Tested**: `GET /profile` is live in **production** on both hosts (2026-07-18: `401` unauthenticated, and present in the production OpenAPI). The `id`→`userId` mapping is from the spec schema (`ShowProfileRepresentation.id`, required) and was exercised end-to-end on the user-key flow.
@@ -213,8 +213,145 @@ PUT  /case-files/{caseFileId}   { "status"?, "name"?, "reference"?, "description
    > ⚠️ **The `x-amz-checksum-sha256` header is mandatory and undocumented.** The presigned URL is signed with `SignedHeaders=host;x-amz-checksum-sha256`, so a plain `PUT` (or one with only `Content-Type`) fails with **`403 SignatureDoesNotMatch`**. The value is the **base64** sha-256 of the bytes — not the hex you put in `hash`. In shell: `openssl dgst -sha256 -binary file | openssl base64`.
 
 3. **Async work is the norm — poll responsibly, or subscribe to events.** Sealing evidence, certifying a dossier, processing a signature document, and generating certificates are all **asynchronous** (they transition through states and typically settle in ~10–30 s). Two rules:
-   - **Prefer events over polling.** For notifications, subscribe to the Server-Sent Events stream `GET /notifications/sse/{companyId}` (resume with the `Last-Event-ID` header) instead of polling status. Use polling only where no event stream exists.
+   - **Prefer events over polling.** Subscribe to the company's Server-Sent Events stream, `GET /notifications/sse/{companyId}` — despite its path it reports every product's transitions, not only notifications. See [The events stream](#the-events-stream-server-sent-events) below for the events and their payloads. Poll only when you cannot keep a connection open.
    - **When you must poll, bound it.** Wait **≥5 s between attempts** (a first delay of ~3–5 s, then a fixed 5 s interval or exponential backoff capped at ~15 s), and cap total attempts — **~10–12 tries (≈60 s) is plenty** for these operations. If the state hasn't settled by then, **stop and surface a timeout / check again later** — do **not** keep looping. Never poll in a tight loop, never below ~5 s, and never fan out many concurrent polls: a hot retry loop looks like a DDoS and will get you throttled or blocked. Every "poll until …" instruction in this guide inherits these limits.
+
+### The events stream (Server-Sent Events)
+
+Every asynchronous transition in §3–§7 is also pushed to one **company-wide event stream**. Listening to it replaces polling.
+
+```
+GET /notifications/sse/{companyId}
+    Authorization: Bearer <jwt>
+    Accept: text/event-stream
+    Last-Event-ID: <event id>      # optional — see "Reconnecting and replay"
+```
+
+- **`companyId`** comes from `GET /profile` (§1); the session JWT carries it too (`payload.companyId`). You can open only your own company's stream: another id answers `403`, a missing or invalid token `401`.
+- **The path says `notifications`, but the stream carries every product's events** — evidence, dossiers, signatures, notifications, chats and plan consumption — and those of **every user in the company**. Keep the ids you are waiting for and ignore the rest.
+- **The token goes in the `Authorization` header.** A browser's built-in `EventSource` cannot set headers, so use `fetch` with a streamed body (example below) or an EventSource implementation that accepts custom headers.
+
+**Frames.** Standard SSE, one frame per event. The `event` field is **`<EventName>:<companyId>`** — with an EventSource client that whole string is the name to pass to `addEventListener`. `data` is a JSON object and `id` identifies the event:
+
+```
+event: EvidenceGroupClosedEvent:6d0c1b7e-…
+id: 1765360000002-0
+data: {"companyId":"6d0c1b7e-…","caseFileId":"…","evidenceGroupId":"…"}
+```
+
+A keep-alive arrives every 30 s as `event: comment` with `data: {}`. Ignore it, and treat a minute without any frame as a dead connection.
+
+**Events.** Every `data` object also carries `companyId`. The ids are the ones the REST paths use; the status values are the enums in §8. "Sent when" names every case that is announced — a change not listed there produces no event.
+
+| Event | `data` | Sent when |
+|---|---|---|
+| `CaseFileCreatedEvent` | `caseFileId` | a case file is created, including the personal one at sign-up |
+| `EvidenceCompletedEvent` | `caseFileId`, `evidenceGroupId`, `evidenceId` | the platform finishes registering an evidence. It carries no status: read the evidence to confirm `COMPLETED` |
+| `EvidenceGroupClosedEvent` | `caseFileId`, `evidenceGroupId` | an evidence group finishes closing |
+| `DossierCertifiedEvent` | `dossierId` | a dossier goes from `CERTIFYING` to `CERTIFIED` |
+| `DossierCertificationFailedEvent` | `dossierId` | certification failed and the dossier is back in `DRAFT` |
+| `SignatureRequestStatusUpdatedEvent` | `requestId`, `status` | a signature request changes status after it was created: `ACTIVE`, `PARTIALLY_SIGNED`, `FULLY_SIGNED`, `COMPLETED`, `CLOSING`, `COMPLETED_MANUAL`, `CANCELLED`, `REJECTED`, or `DRAFT` (returned to draft, or a duplicate that has finished copying). Creation is not announced. **`COMPLETED` is the one that says the signing has finished** — `FULLY_SIGNED` comes first and only says everyone has signed (§5) |
+| `SignatureDocumentStatusUpdatedEvent` | `requestId`, `documentId`, `status` | one document of a request reaches `READY_TO_SIGN`, `PARTIALLY_SIGNED`, `SIGNED`, `REJECTED` or `ERROR` |
+| `SignaturePartialCertificateCertifiedEvent` | `signaturePartialCertificateId` | a per-document signature certificate is `CERTIFIED` |
+| `NotificationRequestStatusUpdatedEvent` | `notificationRequestId`, `status` | a request that was sent advances: `SENT`, `PARTIALLY_READ`, `FULLY_READ`, `PARTIALLY_ANSWERED`, `FULLY_ANSWERED`. The send itself (`IN_PROCESS`) is not announced. Also `DRAFT`, when a duplicate has finished copying |
+| `NotificationReceiverStatusUpdatedEvent` | `notificationRequestId`, `receiverId`, `status` | one receiver advances: `READY_TO_SEND`, `SENT`, `READ`, `ANSWERED`, `ERROR` |
+| `NotificationDocumentStatusUpdatedEvent` | `notificationRequestId`, `documentId`, `status` | an attachment's upload is confirmed; `status` is always `READY_TO_SEND` |
+| `NotificationCertificateCertifiedEvent` | `notificationCertificateId` | a delivery certificate is `CERTIFIED` |
+| `ChatStatusUpdatedEvent` | `chatId`, `previousStatus`, `status` | a new chat becomes usable (`creating` → `active`); no other chat change is announced (the three chat events: GoCertius only, §7) |
+| `ChatCertificateCertifiedEvent` | `chatCertificateId` | a chat certificate is `CERTIFIED` |
+| `ChatCertificateCertificationFailedEvent` | `chatCertificateId` | certification failed and the chat certificate is back in `DRAFT` |
+| `ConsumptionUpdatedEvent` | plan usage, below | something that counts against the plan is created or deleted, or the plan changes |
+| `CompanyVerifiedEvent` | nothing besides `companyId` | the company is verified at the end of its registration |
+
+Only dossiers and chat certificates announce a failure. Nothing else has a failure event, so give every wait a time limit.
+
+**Announced, not yet sent in production.** A release in preparation adds four evidence events. As of 2026-12-10 production does not send them, and until they are released their names and fields can still change — so do not depend on them yet. A client that follows rule 5 below (ignore the names it does not know) needs no change when they arrive.
+
+| Event | `data` | Sent when |
+|---|---|---|
+| `EvidenceFailedEvent` | `caseFileId`, `evidenceGroupId`, `evidenceId` | an evidence's status becomes `ERROR` |
+| `EvidenceCustodyStatusUpdatedEvent` | `caseFileId`, `evidenceGroupId`, `evidenceId`, `status` | the custody status of an evidence changes; `status` is the new one |
+| `EvidenceSignaturesStatusUpdatedEvent` | `caseFileId`, `evidenceGroupId`, `evidenceId`, `status` | the signatures status of an evidence changes; `status` is the new one |
+| `EvidenceCustodyDocumentCreatedEvent` | `caseFileId`, `evidenceGroupId`, `evidenceId` | the platform finishes producing an evidence's custody document, whether it succeeded or not. It carries no status: read the evidence |
+
+The two `status` fields are plain strings whose values are not settled yet.
+
+`ConsumptionUpdatedEvent` carries the plan's limits and what has been used in the current period: `period` (`Monthly` or `Yearly`), `consumedFrom` and `consumedUntil` (ISO 8601), a `max…` / `consumed…` pair for each of `Users`, `PeriodicDossiers`, `ImmediateCertificationChats`, `PeriodicSignatureRequests`, `PeriodicNotificationReceivers`, `PeriodicPresentialIdVerifications` and `PeriodicVideoIdVerifications`, the per-request caps `maxSignatureParticipantsPerRequest`, `maxSignatureDocumentsPerRequest`, `maxNotificationReceiversPerRequest` and `maxNotificationDocumentsPerRequest`, `maxCertificateValidityYears`, and the booleans `canShareCaseFiles`, `canControlAccessToCertificates`, `canConfigureSignatureSequences` and `canAddSignatureValidators`. A `max…` value is a number, or the string `"Infinity"` when the plan sets no limit. `…Monthly…` counterparts of some counters also arrive; read the `…Periodic…` ones.
+
+**Reconnecting and replay.**
+
+- `Last-Event-ID: <id>` makes the stream first resend the events that followed that id and then continue live. On reconnecting, send the `id` of the last event you handled. Use a real event's id, not a keep-alive's: a keep-alive's id is a timestamp from another clock, and resuming from it can skip or repeat an event.
+- `Last-Event-ID: 0` resends everything the platform still keeps. Without the header you get live events only.
+- Events are kept for about an hour, and an older one is discarded only when the company's next event is stored. A replay therefore reaches back at least an hour and, on a quiet company, further. Do not count on anything older than an hour: after a longer gap, read the current state with `GET`.
+
+**Using it safely.**
+
+1. **Open the stream before you start the operation**, or an event sent in between is lost. Even so, an event can be missed: when a wait runs out, read the state with `GET` before deciding.
+2. **Match the event name as well as the id.** Ids repeat across events: `requestId` is on both signature events, `notificationRequestId` on three, `evidenceGroupId` on every evidence event.
+3. **A status event states the current status**, so handling one twice is harmless — and around a reconnection the same `id` can arrive twice. The two `…FailedEvent` describe one attempt: one that arrives in a replay may belong to an attempt you have already retried, so confirm with a `GET` before acting on it.
+4. **Events carry ids and statuses only.** Fetch the resource for anything else. If a read made right after an event still shows the previous state, read again a moment later.
+5. **Ignore event names you do not know.**
+6. **A `…CertifiedEvent` for a certificate names only the certificate** — the `id` you supplied when you created it. Keep that id to recognise the event.
+
+```js
+// Node 18+ (or any runtime with fetch streams). Resolves once the stream is open; the iterator it
+// returns yields { name, id, data } per event and skips the keep-alive.
+async function openCompanyEvents(base, jwt, companyId, { lastEventId, signal } = {}) {
+  const res = await fetch(`${base}/notifications/sse/${companyId}`, {
+    headers: {
+      Authorization: `Bearer ${jwt}`,
+      Accept: "text/event-stream",
+      ...(lastEventId != null ? { "Last-Event-ID": String(lastEventId) } : {}),
+    },
+    signal,
+  });
+  if (!res.ok) throw new Error(`events stream: HTTP ${res.status}`);
+  return (async function* () {
+    let buffer = "", name = "", id = "", data = "";
+    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+      buffer += chunk;
+      for (let nl; (nl = buffer.indexOf("\n")) !== -1; ) {
+        const line = buffer.slice(0, nl).replace(/\r$/, "");
+        buffer = buffer.slice(nl + 1);
+        if (line.startsWith("event:")) name = line.slice(6).trim().split(":")[0];   // drop ":<companyId>"
+        else if (line.startsWith("id:")) id = line.slice(3).trim();
+        else if (line.startsWith("data:")) data += line.slice(5).trim();
+        else if (line === "") {                                                       // blank line = end of frame
+          if (name && name !== "comment" && data) yield { name, id, data: JSON.parse(data) };
+          name = ""; id = ""; data = "";
+        }
+      }
+    }
+  })();
+}
+
+// Certify a dossier and wait for the outcome, two minutes at most.
+// Returns "certified", "failed" (the dossier is back in DRAFT) or "unknown" (read it with GET).
+async function certifyAndWait(base, jwt, companyId, caseFileId, dossierId) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), 120_000);
+  try {
+    const events = await openCompanyEvents(base, jwt, companyId, { signal: stop.signal });   // 1) stream open
+    const started = await fetch(`${base}/case-files/${caseFileId}/dossiers/${dossierId}/certify`,   // 2) start the work
+      { method: "PUT", headers: { Authorization: `Bearer ${jwt}` } });
+    if (!started.ok) throw new Error(`certify refused: HTTP ${started.status}`);   // no event will come
+    for await (const ev of events) {
+      if (ev.data.dossierId !== dossierId) continue;
+      if (ev.name === "DossierCertifiedEvent") return "certified";
+      if (ev.name === "DossierCertificationFailedEvent") return "failed";
+    }
+    return "unknown";                              // the connection closed before any outcome
+  } catch (err) {
+    if (stop.signal.aborted) return "unknown";     // the two minutes ran out
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    stop.abort();                                  // closes the stream
+  }
+}
+```
+
+> ✅ **Tested** (2026-12-10, an EAD Enterprise Suite test environment): a user-key session opens the stream; `401` without a token and `403` for another company; the frame layout and the `<EventName>:<companyId>` naming; the 30 s keep-alive; `Last-Event-ID: 0` resending earlier events, and no resend without the header; the `ConsumptionUpdatedEvent` fields; and the `openCompanyEvents` client above. `certifyAndWait` was run against a local stand-in for the API, not against the platform. The other events' payloads, the changes that trigger each event and the retention rule come from the platform's source (the build in production on 2026-12-10) and are not live-tested. The four announced events come from the source of the release in preparation (2026-12-04).
 
 ---
 
@@ -527,13 +664,14 @@ sequenceDiagram
 - **Creating a request is not idempotent.** A second `POST` with the same `id` answers 500 and leaves an orphan request on the platform: check with `GET .../signature-requests/{id}` (404 = safe) before retrying.
 - **A document in `ERROR`, or never uploaded, blocks activation with an opaque 504.** A document that never receives its bytes stays `PENDING` forever; `ERROR` follows a failed hash check or a failed registration (then the add-document reply has no `url`). The same `fileName` twice in one request is refused.
 - **Document upload uses the same S3 checksum header** as evidence (§2) — `x-amz-checksum-sha256: <base64 sha-256>` on the `PUT`, or `403 SignatureDoesNotMatch`. The document must be a valid PDF for coordinate placement.
-- Manage a live request with `.../resend` (remind pending signers), `.../cancel` (stop it) and `.../close` (finish early with what is signed → `COMPLETED_MANUAL`). Fetch outputs — `.../documents/{documentId}/signed-document-url` and `.../documents/{documentId}/certificates/...` — only once the whole request is `COMPLETED` or `COMPLETED_MANUAL` (refused before).
+- **`FULLY_SIGNED` is not the end; `COMPLETED` is.** `FULLY_SIGNED` means everyone who had to sign has signed, and the platform starts producing the signed documents and the completion certificates. When they are ready the request becomes `COMPLETED`: the signing process has finished and its outputs can be downloaded. Wait for `COMPLETED`, not for `FULLY_SIGNED`.
+- Manage a live request with `.../resend` (remind pending signers), `.../cancel` (stop it) and `.../close` (finish early with what is signed: `CLOSING`, then `COMPLETED_MANUAL`). Fetch outputs — `.../documents/{documentId}/signed-document-url` and `.../documents/{documentId}/certificates/...` — only once the whole request is `COMPLETED` or `COMPLETED_MANUAL` (refused before).
 
 > ✅ **Tested end-to-end** against EAD Enterprise Suite on 2026-07-02, `INTERPOSITION` type: `POST /signature-requests` (201) → `POST .../documents` (201, returns `{url}`) → `PUT` PDF with `x-amz-checksum-sha256` (200) → poll `GET .../documents` until `READY_TO_SIGN` → `POST .../participants` role `SIGNATORY` (201) → read `signatoryId` from `GET .../documents/{doc}/signatories` → `PUT .../signatories/{signatoryId}/coordinates` `{"coordinates":[{"page":1,"x":30,"y":230}]}` (200) → `PUT .../activate` (200). Final request `status: ACTIVE`; the sign link was delivered by email + WhatsApp.
 
 ### Retrieving signed outputs (tested)
 
-Once every signer has signed, the request reaches `status: COMPLETED` and each document is `SIGNED`. All output links are `GET`s returning `{ url }` (the file lives on object storage — download with a plain unauthenticated GET):
+Once every signer has signed, the request is `FULLY_SIGNED` while the platform produces the signed documents and the completion certificates, and then `COMPLETED` — the end of the signing process, with each document `SIGNED`. From the events stream (§2), wait for `SignatureRequestStatusUpdatedEvent` with `status: COMPLETED` (or `COMPLETED_MANUAL` for a request closed by hand). All output links are `GET`s returning `{ url }` (the file lives on object storage — download with a plain unauthenticated GET):
 ```
 GET .../documents/{documentId}/signed-document-url            → { signedDocumentUrl }  # the signed PDF
 GET .../documents/{documentId}/certificates/document-url      → { documentUrl }         # completion certificate (PDF)
@@ -575,7 +713,7 @@ Same UUID + `phonePrefix "+"` rules as signatures apply.
 
 > ⚠️ **`content` MUST be HTML.** Plain text is accepted by the API (the send even reports `SENT`) but **does not render** on the recipient's landing page. Only a small tag set is supported: `<p>`, `<strong>`, `<em>`, `<ul><li>`, `<ol><li>` — no other tags, no CSS. Also keep `subject` to plain ASCII: avoid em dashes and smart quotes (use `-` and straight quotes).
 
-> 📡 **Track delivery via SSE, not polling.** Subscribe to `GET /notifications/sse/{companyId}` (Server-Sent Events; resume after a drop with the `Last-Event-ID` header) to receive status transitions as they happen instead of polling `notification-requests/{id}`. If you have no way to consume SSE, fall back to bounded polling per §2.3 (every ~5 s, cap ~12 tries).
+> 📡 **Track delivery via the events stream, not polling.** On the company events stream (§2), `NotificationRequestStatusUpdatedEvent` reports the request's status from `SENT` onwards (the send itself, `IN_PROCESS`, is not announced) and `NotificationReceiverStatusUpdatedEvent` each receiver's (`READY_TO_SEND`, `SENT`, `READ`, `ANSWERED`, `ERROR`), as they happen. If you cannot keep a connection open, fall back to bounded polling per §2.3 (every ~5 s, cap ~12 tries).
 
 ### Tested end-to-end walkthrough (curl)
 
@@ -597,7 +735,7 @@ curl -s -X POST "$BASE/case-files/$CF/notification-requests/$NR/receivers" -H "A
 # 3) send (200)
 curl -s -X PUT "$BASE/case-files/$CF/notification-requests/$NR/send" -H "Authorization: Bearer $JWT"
 
-# 4) verify (status → "SENT", sentAt populated) — prefer the SSE stream over re-polling this
+# 4) verify (status → "SENT", sentAt populated) — prefer the events stream (§2) over re-polling this
 curl -s "$BASE/case-files/$CF/notification-requests/$NR" -H "Authorization: Bearer $JWT" | jq '{status, sentAt}'
 ```
 (Attaching a document — step 3 in the sequence above — is optional; the receiver + `sendWaUrl` are what drive email/WhatsApp delivery.)
@@ -678,9 +816,11 @@ GET /case-files/{cf}/chats/{chatId}/participants?filter[id]=…&page[number]=1&p
 
 **Auth (§1):** **User key (recommended):** `POST /user-keys/session` `{key}` → `{jwt}` (~24 h) — the key goes in the **body of the exchange**, never as a Bearer. **Password:** `POST /session` (email+password, ~1 h). Always `Authorization: Bearer <jwt>` afterwards. **Get your `userId` from `GET /profile` → `id`** (works on any flow; don't trust `payload.sub` on a user-key session); `payload.exp` drives refresh. Key lifecycle: `POST /user-keys` (secret shown once) · `GET /user-keys` (masked) · `DELETE /user-keys/{userKeyId}`. OpenId accounts can't authenticate via this API.
 
-**Global patterns:** client UUID for idempotency · hash → upload-url → PUT bytes for files · build-then-activate for signature & notification requests · **async everywhere → prefer SSE, otherwise bounded polling (≥5 s interval, ~12 attempts max, then stop)**.
+**Global patterns:** client UUID for idempotency · hash → upload-url → PUT bytes for files · build-then-activate for signature & notification requests · **async everywhere → prefer the events stream, otherwise bounded polling (≥5 s interval, ~12 attempts max, then stop)**.
 
-**Async / polling discipline (§2.3):** never poll faster than ~5 s or in a tight loop; cap total attempts (~60 s) and surface a timeout rather than hammering; subscribe to `GET /notifications/sse/{companyId}` (with `Last-Event-ID`) for notification events instead of polling.
+**Async / polling discipline (§2.3):** never poll faster than ~5 s or in a tight loop; cap total attempts (~60 s) and surface a timeout rather than hammering; better, subscribe to the events stream instead of polling.
+
+**Events stream (§2):** `GET /notifications/sse/{companyId}` with `Authorization: Bearer <jwt>` (`companyId` from `GET /profile`) · one stream for the whole company and every product · event name `<EventName>:<companyId>`, JSON `data` · keep-alive `comment` every 30 s · `Last-Event-ID` resends what followed that id (`0` = everything still kept: at least the last hour) · events: `CaseFileCreatedEvent` `EvidenceCompletedEvent` `EvidenceGroupClosedEvent` `DossierCertifiedEvent` `DossierCertificationFailedEvent` `SignatureRequestStatusUpdatedEvent` `SignatureDocumentStatusUpdatedEvent` `SignaturePartialCertificateCertifiedEvent` `NotificationRequestStatusUpdatedEvent` `NotificationReceiverStatusUpdatedEvent` `NotificationDocumentStatusUpdatedEvent` `NotificationCertificateCertifiedEvent` `ChatStatusUpdatedEvent` `ChatCertificateCertifiedEvent` `ChatCertificateCertificationFailedEvent` `ConsumptionUpdatedEvent` `CompanyVerifiedEvent` · announced, not yet in production: `EvidenceFailedEvent` `EvidenceCustodyStatusUpdatedEvent` `EvidenceSignaturesStatusUpdatedEvent` `EvidenceCustodyDocumentCreatedEvent`.
 
 **Outputs:** downloadable artefacts (signed docs, certificates, packages) are always a `GET …-url` returning `{ url }` to unauthenticated object storage — `document-url`/`signed-document-url` = a PDF, `package-url` = a ZIP bundling annexes. Certificate generation is async; poll the `-url` endpoint until it returns (bounded).
 
@@ -688,8 +828,8 @@ GET /case-files/{cf}/chats/{chatId}/participants?filter[id]=…&page[number]=1&p
 - Case file status: `OPEN` `CLOSED`
 - Evidence type: `FILE` `PHOTO` `VIDEO` `WEB_PLUGIN` · Custody: `INTERNAL` `EXTERNAL` · Evidence group status: `OPEN` `CLOSING` `CLOSED`
 - Dossier status: `DRAFT` `CERTIFYING` `CERTIFIED` (back to `DRAFT` if certification fails) · visibility: `ACCESSIBLE` `PENDING_RECALL` `RECALLED` · field type: `SimpleText` `RichText` · password `accessToken`: ≥8 chars, upper+lower+digit
-- Signature type: `INTERPOSITION` `ADVANCED` `WITH_CERTIFICATE` · Sequence: `PARALLEL` `CONFIGURABLE` · Close: `ALL_REQUIRED` `PARTIAL_ALLOWED` · Role: `SIGNATORY` `OBSERVER` `VALIDATOR` · Request status: `CREATING` `DRAFT` `ACTIVE` `PARTIALLY_SIGNED` `FULLY_SIGNED` `CANCELLED` `COMPLETED` `REJECTED` `CLOSING` `COMPLETED_MANUAL` (doc: `PENDING` `READY_TO_SIGN` `PARTIALLY_SIGNED` `SIGNED` `REJECTED` `ERROR`) · deadline ≤ 31 days
-- Notification type: `NO_RESPONSE` `ACCEPTED_OR_NOT` `RECEIVED_AGREE` · status: `CREATING` `DRAFT` `IN_PROCESS` `SENT` `PARTIALLY_READ` `FULLY_READ` `PARTIALLY_ANSWERED` `FULLY_ANSWERED` · doc: `PENDING` `READY_TO_SEND` · send via `/send` (`/activate` deprecated)
+- Signature type: `INTERPOSITION` `ADVANCED` `WITH_CERTIFICATE` · Sequence: `PARALLEL` `CONFIGURABLE` · Close: `ALL_REQUIRED` `PARTIAL_ALLOWED` · Role: `SIGNATORY` `OBSERVER` `VALIDATOR` · Request status: `CREATING` `DRAFT` `ACTIVE` `PARTIALLY_SIGNED` `FULLY_SIGNED` `CANCELLED` `COMPLETED` `REJECTED` `CLOSING` `COMPLETED_MANUAL` — `FULLY_SIGNED` = everyone has signed, `COMPLETED` = the signed documents and certificates are ready (doc: `PENDING` `READY_TO_SIGN` `PARTIALLY_SIGNED` `SIGNED` `REJECTED` `ERROR`) · deadline ≤ 31 days
+- Notification type: `NO_RESPONSE` `ACCEPTED_OR_NOT` `RECEIVED_AGREE` · status: `CREATING` `DRAFT` `IN_PROCESS` `SENT` `PARTIALLY_READ` `FULLY_READ` `PARTIALLY_ANSWERED` `FULLY_ANSWERED` · receiver: `INVALID` `READY_TO_SEND` `SENT` `READ` `ANSWERED` `ERROR` · doc: `PENDING` `READY_TO_SEND` · send via `/send` (`/activate` deprecated)
 - Chat service: `Telegram` · chat status: `creating` `active` `inactive` · chat certificate status: `DRAFT` `CERTIFYING` `CERTIFIED` (back to `DRAFT` if certification fails)
 - Languages: `en_GB` `es_ES` (`pt_PT` for dossiers)
 
@@ -698,6 +838,7 @@ GET /case-files/{cf}/chats/{chatId}/participants?filter[id]=…&page[number]=1&p
 
 ## Changelog
 
+- **1.2.0 — 2026-12-10.** Added **the events stream** (§2): how to subscribe to `GET /notifications/sse/{companyId}`, the frame format and the `<EventName>:<companyId>` naming, the keep-alive, the seventeen events with their payloads and the changes that trigger each one, the four evidence events announced for a release in preparation, reconnecting with `Last-Event-ID`, the rules for using it safely and a dependency-free client. **Clarified** (§5, §8): a signature request is `FULLY_SIGNED` when everyone has signed and `COMPLETED` once the signed documents and completion certificates are ready — `COMPLETED` is the end of the signing process and the status to wait for. **Corrected:** the stream is not notification-only — it reports every product's transitions for the whole company (§1, §2.3, §6, §8 said "for notifications"). Added the notification receiver statuses to §8. Sources: the API team's event documentation, the platform's source (the build in production on 2026-12-10, and the release in preparation for the four announced events) and the product owner for the two signature statuses; the connection, framing, keep-alive, replay and `ConsumptionUpdatedEvent` were checked live on 2026-12-10, the rest was not.
 - **1.1.0 — 2026-11-26.** **E-signature is on both deployments** — the product table and its paragraph now say so. This entry also records the §5 changes made earlier in this release: `WITH_CERTIFICATE`, the coordinates path takes the participant id, coordinates required on every PDF whatever the signature type, the stamp-placement convention, and new gotchas. **Corrected:** §2 lists case files with `GET /users/{userId}/case-files` instead of `GET /case-files`. Sealing a group is advised but **not required** before linking or certifying: `evidences-to-link` returns `COMPLETED` evidences whatever their group's status, and linking checks only that the ids belong to the case file (§4). The express dossier certifies only `COMPLETED` evidences, leaves any other out without an error and answers `409` only when none remains; it embeds the evidence files on EAD Enterprise Suite and never on GoCertius (§4). `certify` answers `409` with no linked evidence, a linked evidence not `COMPLETED`, or more than the platform's maximum, and a failed certification returns dossiers and chat certificates to `DRAFT` (§4, §7, §8). The chat range: `chatMessagesFrom` before `chatMessagesTo`, and a future `chatMessagesTo` capped to the current time, not refused (§7). Added: **case-file update** and what a `CLOSED` case file refuses (§2); the **large-file resumable upload** as a full flow — EAD Enterprise Suite only, with `GET /settings` limits, the creator-only rule, progress, cancel and the group close request (§3); **evidence and evidence-group maintenance** — read, update, discard/delete with their refusal rules, download URL, and `relevant` with its effect on the express dossier (§3, §4); **`embeddedEvidences`** on dossier create/update, per deployment (§4); **listing chats, messages and participants** with the chat status values (§7); fuller status enums (§8). Sources: the 2026-11-23 production OpenAPI and the platform's source. The stamp-placement convention (§5) was measured live on 2026-11-26; the other additions and corrections of this pass are not live-tested. *(Context: Epic E22 in the MCP generator.)*
 - **1.0.1 — 2026-09-04.** Annotation only; **no REST-API fact changed and no password content removed**. Records that the GoCertius / EAD Enterprise Suite **MCP servers and n8n node** stopped accepting email/password (and pre-seeded JWTs) and now take `MCP_AUTH_USER_KEY` only, while `POST /session`, the legal-texts 409 gate and `/session-with-legal-texts` remain fully supported by the API — and remain the way a user key is minted. *(Context: Epic E18 in the MCP generator, 2026-09-03. This skill documents the underlying REST API and is versioned independently of the MCP packages.)*
 - **1.0.0 — 2026-07-18.** First versioned/dated release. Authentication reworked: **user keys are now the recommended, predominant flow** (production rollout in progress) with password login kept as a fully supported alternative. Added **`GET /profile`** as the canonical way to resolve your `userId` (its `id`) on any flow — and corrected the previous guidance that read `userId` from the JWT `sub` claim, which is unreliable for user-key sessions. **Removed all OpenID access instructions** (device-code / `POST /openid/session` how-to); OpenID now appears only as a two-line note that such accounts cannot authenticate via this API. *(Context: user-key auth shipped in the MCP packages GoCertius v1.5.0 / EAD Enterprise Suite v1.6.0; this skill documents the underlying REST API and is versioned independently.)*
