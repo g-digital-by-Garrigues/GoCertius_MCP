@@ -2,6 +2,9 @@
 // When fileUrl is provided and custodyType is INTERNAL, the tool downloads the file and
 // uploads it to the presigned S3 URL, eliminating the need for a separate PUT call.
 // n8n-http: POST /evidences
+// mcp-only-inputs: fileUrl
+// (`fileUrl` is handled in this file, not by the REST call: the n8n node must not offer it, or the
+// API ignores it and the record never gets its bytes — MCP_Market_Distribution#290.)
 // Paths are relative to the emitted location: dist-repos/gocertius/src/tools/
 
 import { createHash } from "node:crypto";

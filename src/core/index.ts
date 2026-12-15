@@ -50,6 +50,8 @@ export { safeDownload } from "./safe-fetch.js";
 export type { ServerConfig } from "./server.js";
 // Server wiring
 export { createServer, NON_OBJECT_SCHEMA_WRAPPER_KEY } from "./server.js";
+// Dossier certification as a bounded task (GoCertius, EAD Enterprise Suite)
+export { dossierCertificationPolling } from "./tasks/dossier-certification.js";
 export type { TaskState, TaskStatus } from "./tasks/index.js";
 // Tasks
 export { generateTaskId, InMemoryTaskStore, taskStore } from "./tasks/index.js";
@@ -61,6 +63,8 @@ export type {
 } from "./tasks/sse-bridge.js";
 // SSE Bridge (E7)
 export {
+  dossierCertificationFilter,
+  dossierCertificationTerminal,
   evidenceSealFilter,
   evidenceSealTerminal,
   extractCompanyIdFromJwt,
@@ -69,10 +73,19 @@ export {
   SseBridge,
   signatureRequestFilter,
   signatureRequestTerminal,
+  upstreamEventName,
 } from "./tasks/sse-bridge.js";
-export type { ToolAnnotations, ToolContext, ToolResult, ToolSpec } from "./tools/index.js";
+export type {
+  PollConfig,
+  PollStatusCheck,
+  ToolAnnotations,
+  ToolContext,
+  ToolResult,
+  ToolSpec,
+} from "./tools/index.js";
 // Tool authoring
 export { applyFieldGlosses, defineTool, globalRegistry, ToolRegistry } from "./tools/index.js";
+export { normalizeResponseData } from "./tools/response-data.js";
 export { HttpTransport } from "./transport/http.js";
 export type { HttpRequestContext } from "./transport/request-context.js";
 export { httpRequestContext } from "./transport/request-context.js";

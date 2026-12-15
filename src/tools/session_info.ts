@@ -6,7 +6,8 @@
 // mcp-core accepts (STR-E18-02).
 //
 // Copied verbatim by the generator (AC3 override mechanism).
-// n8n-http: GET /profile
+// No REST mark on purpose (Hugo, 2026-12-15, Suite-GoCertius-MCP-Generator#134): its call,
+// GET /profile, is already the n8n node's profile_get. A mark here would add a duplicate.
 // Paths are relative to the emitted location: dist-repos/gocertius/src/tools/
 
 import { z } from "zod";
