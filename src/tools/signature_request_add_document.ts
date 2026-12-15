@@ -2,6 +2,9 @@
 // with `fileUrl`, downloads it (through mcp-core's guarded resolver: HTTPS, no private networks, size cap,
 // timeout), checks it against `hash` BEFORE registering, and uploads it to the presigned URL.
 // n8n-http: POST /case-files/{caseFileId}/signature-requests/{requestId}/documents
+// mcp-only-inputs: fileUrl
+// (`fileUrl` is handled in this file, not by the REST call: the n8n node must not offer it, or the
+// API ignores it and the record never gets its bytes — MCP_Market_Distribution#290.)
 // Same file in GoCertius and EAD Enterprise Suite (only the default host differs).
 
 import { z } from "zod";

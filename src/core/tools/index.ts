@@ -120,6 +120,12 @@ export interface PollStatusCheck {
   result?: unknown;
   /** Present when status is 'failed' — becomes the task's terminal error message. */
   error?: string;
+  /**
+   * Set by the polling itself, never by a tool: this is the outcome it reports because the time
+   * was up, not one a check found. Such a result is not the operation's last word, so an
+   * identical call made afterwards is run, not answered with it.
+   */
+  timedOut?: true;
 }
 
 /**
@@ -132,10 +138,35 @@ export interface PollStatusCheck {
  */
 export interface PollConfig {
   checkStatus: () => Promise<PollStatusCheck>;
+  /** Milliseconds to wait before the first check. Default 0: the first check runs at once. */
+  initialDelayMs?: number;
   /** Milliseconds between checks. Default 5000. */
   intervalMs?: number;
-  /** Maximum checks before giving up (task fails with a timeout error). Default 60 (~5 min at the default interval). */
+  /** Maximum checks before giving up. Default 60 (~5 min at the default interval). */
   maxAttempts?: number;
+  /**
+   * Wall-clock limit of the whole polling, in milliseconds from its start. Without it the
+   * polling is bound only by the number of checks, and lasts as long as they and the pauses
+   * between them take (a check that never answers holds it forever). With it, the polling ends
+   * at that moment at the latest: a check still unanswered then is abandoned, and nothing is
+   * waited for after the last check. Set it when the caller must be answered within a known time.
+   */
+  deadlineMs?: number;
+  /**
+   * For an `sseOnly` tool whose operation can be repeated on the same resource: whether the
+   * resource's present state agrees with a terminal event that has just arrived. `false` when it
+   * does not (the event is an earlier attempt's: the resource shows the operation still running),
+   * and the event is then ignored; the polling still ends the task. If the check fails or has not
+   * answered within a few seconds, a completion is taken as it came and a failure is not: a
+   * failure wrongly reported invites the agent to start the operation again.
+   */
+  confirmEvent?: (outcome: "completed" | "failed") => Promise<boolean>;
+  /**
+   * What the task ends with when every check came back pending. By default it fails with a
+   * time-out error. A tool whose operation goes on running on the platform returns a completed
+   * result that says so instead: an error invites the agent to start the operation again.
+   */
+  onTimeout?: () => PollStatusCheck;
 }
 
 export interface ToolSpec<I extends ZodType = ZodType> {
@@ -180,12 +211,15 @@ export interface ToolSpec<I extends ZodType = ZodType> {
    */
   taskSupport?: "required" | "optional";
   /**
-   * When true, the executePollable fallback is suppressed for this tool.
-   * The MCP task stays in `working` until the SSE bridge fires the terminal event.
-   * Use for tools where the meaningful result is a future human action
-   * (e.g. signature_request_create, notification_request_send).
+   * When true, the answer of the call that starts the work is never the task's result: the MCP
+   * task stays in `working` until the SSE bridge delivers the terminal event (STR-E13-01).
    * Requires the tool to have an SSE bridge config in getSseBridgeConfig().
-   * STR-E13-01
+   *
+   * Alone, it is for tools whose result is a future human action (a signature, a notification
+   * being read): the task has no time limit. With `pollForCompletion` as well, the task is
+   * bounded: the polling runs next to the wait for the event, the first of the two to report an
+   * outcome ends the task, and a stream that cannot be reached does not fail it. That is the
+   * combination a tool needs to declare `taskSupport: "optional"`.
    */
   sseOnly?: boolean;
   /**
@@ -196,9 +230,9 @@ export interface ToolSpec<I extends ZodType = ZodType> {
    * an evidence group, only learns the resource's id from its own kickoff result, not from
    * the original input); mcp-core polls the returned `PollConfig.checkStatus()` on a
    * bounded interval until terminal, then completes/fails the Task. Ignored for sync
-   * tools, for `sseOnly` tools (SSE is the sole completion path there), and for tools that
-   * DO have an SSE bridge config (SSE is preferred — this is the fallback for when it's
-   * absent).
+   * tools and for tools that have an SSE bridge config without being `sseOnly` (the starting
+   * call's answer is their result). On an `sseOnly` tool it is the time limit of the wait for
+   * the event: see `sseOnly`.
    */
   pollForCompletion?: (input: unknown, ctx: ToolContext, kickoffResult: unknown) => PollConfig;
   /** Dedup window: 60s for sync, 86400 for pollable (NFR-R-004) */

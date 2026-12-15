@@ -29,8 +29,8 @@ Create certified dossiers — a certificate (PDF) that bundles one or more evide
    - `dossier_certify` with `caseFileId` and `dossierId`
    - Answers 409 when no evidence is linked, when any linked evidence is not `COMPLETED`, or when there are more than the platform's maximum
    - Dossier transitions `DRAFT` → `CERTIFYING` → `CERTIFIED`, or back to `DRAFT` if certification fails
-   - Certification is asynchronous; poll `dossier_list` until `status: CERTIFIED` (back at `DRAFT` = it failed)
-   - Note: `dossier_certify` has no SSE bridge — always poll regardless of runtime
+   - The call waits for the outcome, up to 45 s, and returns it: `status: CERTIFIED` means done; an error saying the dossier is back in `DRAFT` means it failed, and `dossier_certify` can be called again
+   - If the result says `status: CERTIFYING` (or `UNKNOWN`: the status could not be read), the outcome was not known when the wait ended: poll `dossier_get` until `CERTIFIED` (back at `DRAFT` = it failed) and do not certify again meanwhile
 
 ## Express flow (single group)
 
@@ -63,8 +63,9 @@ dossier_evidence_link
 
 dossier_certify
   caseFileId=<cf-id>  dossierId=<uuid>
+  → status=CERTIFIED (status=CERTIFYING or UNKNOWN = not known yet: poll dossier_get; an error = failed, back in DRAFT)
 
-dossier_list  caseFileId=<cf-id>   → expect status=CERTIFYING then CERTIFIED (DRAFT again = failed)
+dossier_list  caseFileId=<cf-id>   → expect status=CERTIFIED
               evidenceGroupsCount=5  evidencesCount=6
 ```
 

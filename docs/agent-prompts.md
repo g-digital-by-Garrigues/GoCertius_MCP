@@ -74,7 +74,7 @@ the delivery note, the photos and the signed acta.
 2. `dossier_create` — a DRAFT dossier from that template (you generate its `id`; the call returns no body)
 3. `dossier_evidence_list_to_link` — the `COMPLETED` evidences that can be linked; find the three
 4. `dossier_evidence_link` — links them (once per case file that holds them)
-5. `dossier_certify` — poll `dossier_get` until `CERTIFIED` (it returns to `DRAFT` if certification fails)
+5. `dossier_certify` — it waits and returns `status: CERTIFIED`; if it returns `CERTIFYING` or `UNKNOWN` instead, poll `dossier_get` until `CERTIFIED` (it returns to `DRAFT` if certification fails)
 6. `dossier_document_url` — the certificate PDF
 
 **Sample agent response:**

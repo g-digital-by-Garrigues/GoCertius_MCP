@@ -16,14 +16,13 @@
  *   5. SSE bridge: upstream events update task state when available (E7)
  */
 
-import { InMemoryTaskStore } from "@modelcontextprotocol/sdk/experimental";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ZodRawShape } from "zod";
 import { z } from "zod";
 import { AuthConfigError, detectAuthAdapter } from "./auth/detect.js";
 import { HumanActionRequiredError } from "./auth/errors.js";
 import { createBearerIntrospector } from "./auth/introspect.js";
-import { executeWithAuthRetry } from "./auth/retry.js";
+import { executeWithAuthRetry, type ToolAuth } from "./auth/retry.js";
 import type { AuthSession } from "./auth/session.js";
 import { createAuthSession } from "./auth/session.js";
 import { jwtExpiryMs } from "./auth/user-key.js";
@@ -33,13 +32,20 @@ import {
   mapUpstreamError,
   mapZodError,
   missingCredentialsError,
+  UpstreamHttpError,
 } from "./errors/index.js";
 import { createFileResolver, FileIngestionError } from "./files/index.js";
 import { buildIdempotencyKeyHeader, IdempotencyCache } from "./idempotency.js";
 import { createLogger } from "./logger.js";
 import { withMetrics } from "./observability.js";
-import type { SseEvent, TaskEventFilter, TerminalMatcher } from "./tasks/sse-bridge.js";
 import {
+  DOSSIER_CERTIFICATION_FAILED_MESSAGE,
+  dossierCertifiedResult,
+} from "./tasks/dossier-certification.js";
+import type { BridgeTaskConfig } from "./tasks/sse-bridge.js";
+import {
+  dossierCertificationFilter,
+  dossierCertificationTerminal,
   evidenceSealFilter,
   evidenceSealTerminal,
   extractCompanyIdFromJwt,
@@ -49,6 +55,7 @@ import {
   signatureRequestFilter,
   signatureRequestTerminal,
 } from "./tasks/sse-bridge.js";
+import { createTaskStore } from "./tasks/task-store.js";
 import type { PollConfig, PollStatusCheck } from "./tools/index.js";
 import { type ToolContext, type ToolSpec, toolRequiresAuth } from "./tools/index.js";
 import { HttpTransport } from "./transport/http.js";
@@ -67,17 +74,14 @@ export interface ServerConfig {
   sseBridge?: boolean;
 }
 
-interface SseBridgeToolConfig {
-  filter: TaskEventFilter;
-  terminal: TerminalMatcher;
-  resultExtractor: (e: SseEvent) => unknown;
-}
-
-/** Per-tool SSE bridge wiring — returns null for tools without upstream SSE events. */
-function getSseBridgeConfig(
+/**
+ * Per-tool SSE bridge wiring — returns null for tools without upstream SSE events.
+ * Exported for tests.
+ */
+export function getSseBridgeConfig(
   toolName: string,
   input: Record<string, unknown>,
-): SseBridgeToolConfig | null {
+): BridgeTaskConfig | null {
   switch (toolName) {
     case "evidence_seal":
       return {
@@ -97,6 +101,18 @@ function getSseBridgeConfig(
         filter: signatureRequestFilter(String(input.id ?? input.requestId ?? "")),
         terminal: signatureRequestTerminal,
         resultExtractor: (e) => e.data,
+      };
+    case "dossier_certify":
+    case "dossier_group_certify":
+      // dossier_certify names the dossier `dossierId`; dossier_group_certify creates it under the
+      // `id` it is given. A dossier is certified again after a failure, under the same id, so
+      // the outcome of an earlier attempt must not reach this task.
+      return {
+        filter: dossierCertificationFilter(String(input.dossierId ?? input.id ?? "")),
+        terminal: dossierCertificationTerminal,
+        resultExtractor: (e) => dossierCertifiedResult(e.data.dossierId),
+        ignoreEventsBeforeTask: true,
+        failureMessage: () => DOSSIER_CERTIFICATION_FAILED_MESSAGE,
       };
     default:
       return null;
@@ -170,7 +186,7 @@ export async function createServer(config: ServerConfig): Promise<void> {
   // Process-wide, not per-session/per-request (Story 4.1): the SDK's InMemoryTaskStore is
   // itself session-agnostic (tasks are looked up by their own globally-unique taskId), so a
   // single shared instance keeps Tasks working across separate stateless HTTP requests.
-  const taskStore = new InMemoryTaskStore();
+  const taskStore = createTaskStore();
 
   // Fail-closed (retro review 2026-09-02). This used to catch AuthConfigError, log it
   // and continue with authSession = null: the server came up reporting healthy while
@@ -530,8 +546,9 @@ export function registerPollableTool(
         }
 
         // ADR-A4-shaped key exposed to tools via ctx.getIdempotencyKey() (Story 4.5).
+        const idempotencyKeyHeader = buildIdempotencyKeyHeader(pkg, version, tool.name, input);
         const ctx = buildToolContext(
-          buildIdempotencyKeyHeader(pkg, version, tool.name, input),
+          idempotencyKeyHeader,
           auth,
           mcpServer,
           idempotency,
@@ -539,60 +556,156 @@ export function registerPollableTool(
         );
 
         // sseOnly tools wait for human action (signature, notification read) — use 7-day TTL.
-        // Other pollable tools use 24h.
-        const ttl = tool.sseOnly ? 7 * 86_400_000 : 86_400_000;
+        // Other pollable tools use 24h, and so does an sseOnly tool whose wait is bounded by
+        // its own polling.
+        const ttl = tool.sseOnly && !tool.pollForCompletion ? 7 * 86_400_000 : 86_400_000;
         // biome-ignore lint/suspicious/noExplicitAny: RequestTaskStore not exported from public SDK surface
         const task = await (extra.taskStore as any).createTask({ ttl });
         idempotency.set(tool.name, replayKey, task, tool.idempotencyWindowSeconds);
         // biome-ignore lint/suspicious/noExplicitAny: same as above
         const capturedStore: any = extra.taskStore;
         const taskId = task.taskId as string;
+        // A task that ended as failed must not answer the retry: the next identical call has to
+        // run again. (Only while the cache still holds this task, not a later one.)
+        const forgetReplay = () => {
+          const cached = idempotency.get(tool.name, replayKey) as { taskId?: string } | undefined;
+          if (cached?.taskId === taskId) idempotency.delete(tool.name, replayKey);
+        };
 
         // Register with SSE bridge if this tool has upstream events
         const bridgeCfg = sseBridge ? getSseBridgeConfig(tool.name, input) : null;
+
+        // An event-driven task can learn its outcome from the bridge, from the call that starts
+        // the work (when it fails) and from the tool's own polling. The first to report ends the
+        // task; the others then find it settled and store nothing.
+        // A failed task must not answer the retry, and neither must one that ended because its
+        // time was up (`final: false`): that result says the work goes on, and a later identical
+        // call has to find out how it ended, not be told again that it has not.
+        let settled = false;
+        const settle = async (
+          status: "completed" | "failed",
+          payload: object,
+          final = true,
+        ): Promise<boolean> => {
+          if (settled) return false;
+          settled = true;
+          if (status === "failed" || !final) forgetReplay();
+          const stored = await safeStoreTaskResult(
+            capturedStore,
+            taskId,
+            status,
+            payload,
+            log,
+            tool.name,
+          );
+          // The store takes no result for a task its client cancelled. That task has none to
+          // give, so it must not be what the next identical call is answered with.
+          if (!stored) forgetReplay();
+          return stored;
+        };
+
+        // A bounded task: one that ends on the event but also has its own polling as a time
+        // limit. It does not depend on the stream, and it can check an event against the
+        // resource's present state.
+        const bounded = Boolean(tool.sseOnly && tool.pollForCompletion);
+        // Both set by the background run once the call that starts the work has been accepted.
+        let accepted = false;
+        let confirmEvent: PollConfig["confirmEvent"];
+
         if (sseBridge && bridgeCfg) {
           const filterKey = String(
             input.id ??
               input.requestId ??
               input.evidenceGroupId ??
               input.notificationRequestId ??
+              input.dossierId ??
               taskId,
           );
           sseBridge.registerTask({
             taskId,
-            toolName: tool.name,
-            filterKey,
+            // The name and key are what the bridge writes to its state file, to listen again
+            // after a restart. A bounded task is not written: restored, it would have no polling
+            // to end it, and its client is gone with the process that was answering it.
+            ...(bounded ? {} : { toolName: tool.name, filterKey }),
             ...bridgeCfg,
             onComplete: async (result) => {
-              await safeStoreTaskResult(
-                capturedStore,
-                taskId,
+              const stored = await settle(
                 "completed",
                 buildCallToolResultPayload(result, tool.outputSchema !== undefined),
-                log,
-                tool.name,
               );
-              log.info({ tool: tool.name }, `SSE: task ${taskId} completed`);
+              if (stored) log.info({ tool: tool.name }, `SSE: task ${taskId} completed`);
             },
             onFail: async (error) => {
-              await safeStoreTaskResult(
-                capturedStore,
-                taskId,
-                "failed",
-                buildErrorResultPayload(error),
-                log,
-                tool.name,
-              );
-              log.warn({ tool: tool.name }, `SSE: task ${taskId} failed — ${error}`);
+              const stored = await settle("failed", buildErrorResultPayload(error));
+              if (stored) log.warn({ tool: tool.name }, `SSE: task ${taskId} failed — ${error}`);
             },
+            ...(bounded
+              ? {
+                  // When the bridge cannot reach the stream, the polling is what ends the task.
+                  onUnavailable: async (reason: string) => {
+                    log.warn(
+                      { tool: tool.name },
+                      `SSE unavailable for task ${taskId} (${reason}) — its polling decides`,
+                    );
+                  },
+                  // An event is this task's outcome only if it fits what the resource shows.
+                  // Where the operation can be repeated on the same resource, nothing that
+                  // arrives before the starting call is accepted can be: it is an earlier
+                  // attempt's. A refused event costs nothing, the polling still ends the task.
+                  accept: async (outcome: "completed" | "failed") => {
+                    if (!accepted) return !bridgeCfg.ignoreEventsBeforeTask;
+                    const confirm = confirmEvent;
+                    if (!confirm) return true;
+                    // The stream cannot wait on a check that does not answer. Unchecked, a
+                    // completion is taken as it came; a failure is not (the polling will find
+                    // it): wrongly reported, it invites the agent to start the work again.
+                    return answerWithin(
+                      (async () => confirm(outcome))(),
+                      EVENT_CONFIRMATION_LIMIT_MS,
+                      outcome === "completed",
+                    );
+                  },
+                }
+              : {}),
           });
         }
 
-        if (tool.sseOnly && bridgeCfg) {
-          // sseOnly: call the API to create the resource, but do NOT complete the task with the result.
-          // Task stays in `working` — SSE bridge is the sole completion path (STR-E13-01).
-          void tool.execute(input, ctx).catch((err) => {
-            log.error({ tool: tool.name, err }, "sseOnly API call failed — task will not complete");
+        if (tool.sseOnly && (bridgeCfg || bounded)) {
+          // sseOnly: call the API to start the work, but do NOT complete the task with the
+          // call's answer. The task stays in `working` until the SSE bridge reports the outcome
+          // (STR-E13-01) or, when the tool declares it, until its bounded polling does. A bounded
+          // task runs this way with or without a bridge: its rules are the same either way.
+          void runEventDrivenTask({
+            tool,
+            input,
+            initialAuth: auth,
+            authSession,
+            // Same rule as the sync path: only a session this server owns can be renewed.
+            canRefresh: !httpCtx?.jwt && authSession !== null && !tool.operatesOnServerSession,
+            buildContext: (retryAuth) =>
+              retryAuth === auth
+                ? ctx
+                : buildToolContext(
+                    idempotencyKeyHeader,
+                    retryAuth,
+                    mcpServer,
+                    idempotency,
+                    authSession,
+                  ),
+            transport: httpCtx ? "http" : "stdio",
+            onAccepted: (confirm) => {
+              accepted = true;
+              confirmEvent = confirm;
+            },
+            isSettled: () => settled,
+            settle: async (status, payload, final) => {
+              // The bridge took the task off its list before reporting; here it is still on it.
+              // (The stream itself closes at the platform's next keep-alive, if no task is left.)
+              sseBridge?.deregisterTask(taskId);
+              return settle(status, payload, final);
+            },
+            log,
+            taskId,
           });
         } else {
           // Non-sseOnly: run tool in background; SSE may arrive first (safeStoreTaskResult
@@ -690,31 +803,201 @@ export async function executePollable(
   }
 }
 
+/** What `runEventDrivenTask` needs from the task it runs (all of it built in `createTask`). */
+export interface EventDrivenTaskRun {
+  tool: ToolSpec;
+  input: Record<string, unknown>;
+  initialAuth: ToolAuth | null;
+  authSession: AuthSession | null;
+  /** Whether an upstream 401 on the starting call may renew the server's session and retry. */
+  canRefresh: boolean;
+  /** The tool context for a given credential (the renewed one, on the retry). */
+  buildContext: (auth: ToolAuth | null) => ToolContext;
+  transport: "http" | "stdio";
+  /**
+   * Called once the starting call has been accepted, with the tool's way of checking an event
+   * against the resource's state, if it has one.
+   */
+  onAccepted?: (confirmEvent?: PollConfig["confirmEvent"]) => void;
+  /** True once the task has a result, whoever stored it. */
+  isSettled: () => boolean;
+  /**
+   * Stores the task's result unless it already has one. Never throws. `final: false` marks a
+   * result given because the time was up, which must not answer a later identical call.
+   */
+  settle: (status: "completed" | "failed", payload: object, final?: boolean) => Promise<boolean>;
+  log: ReturnType<typeof createLogger>;
+  taskId: string;
+}
+
+/**
+ * Background half of an `sseOnly` task: makes the call that starts the work and, when the tool
+ * declares `pollForCompletion`, polls for the outcome until the bridge's event or the polling
+ * itself ends the task.
+ *
+ * - The starting call renews an expired session once and retries, like a sync tool's call
+ *   (a task that fails on a stale token would otherwise ask the agent to repeat it by hand).
+ * - A starting call that fails ends the task with its error: no event will ever come for it.
+ * - Without `pollForCompletion` the event is the only way the task ends, and nothing more
+ *   happens here.
+ *
+ * Never rejects: it runs detached, and an unhandled rejection would take the process down.
+ */
+export async function runEventDrivenTask(run: EventDrivenTaskRun): Promise<void> {
+  const { tool, input, log, taskId } = run;
+  try {
+    let ctx = run.buildContext(run.initialAuth);
+    let kickoff: unknown;
+    try {
+      kickoff = await executeWithAuthRetry(
+        (auth) => {
+          ctx = run.buildContext(auth);
+          return withMetrics(tool.name, () => tool.execute(input, ctx), {
+            pollable: true,
+            transport: run.transport,
+          });
+        },
+        run.initialAuth,
+        { authSession: run.authSession, canRefresh: run.canRefresh },
+      );
+    } catch (err) {
+      log.error({ tool: tool.name, err }, `sseOnly API call failed — failing task ${taskId}`);
+      await run.settle("failed", failedTaskPayload(err, tool.name));
+      return;
+    }
+
+    if (!tool.pollForCompletion) {
+      run.onAccepted?.();
+      return;
+    }
+
+    // The polling uses the context the starting call succeeded with (the renewed session, if
+    // it had to be renewed), and stops as soon as the event has ended the task.
+    const pollConfig = tool.pollForCompletion(input, ctx, kickoff);
+    run.onAccepted?.(pollConfig.confirmEvent);
+    const final = await runBoundedPolling(pollConfig, log, tool.name, run.isSettled);
+    if (final.status === "pending") return;
+    if (final.status === "failed") {
+      await run.settle(
+        "failed",
+        buildErrorResultPayload(final.error ?? "Polling reported failure with no error detail."),
+      );
+      return;
+    }
+    await run.settle(
+      "completed",
+      buildCallToolResultPayload(final.result ?? kickoff, tool.outputSchema !== undefined),
+      !final.timedOut,
+    );
+  } catch (err) {
+    log.error({ tool: tool.name, err }, `Event-driven background error for task ${taskId}`);
+    await run.settle("failed", failedTaskPayload(err, tool.name));
+  }
+}
+
 /**
  * Bounded-polling degraded mode (ADR-A7, Story 5.2): calls `checkStatus()` on an interval
- * until it reports a terminal status, or gives up after `maxAttempts` and reports failure
- * (never blocks indefinitely — a task with no event source must still terminate).
+ * until it reports a terminal status, or gives up after `maxAttempts` and reports the tool's
+ * `onTimeout` outcome, a failure by default (never blocks indefinitely — a task with no event
+ * source must still terminate). The outcome reported because the time was up carries
+ * `timedOut`.
+ *
+ * With `deadlineMs` the polling is bound by the clock too: it ends at the deadline at the
+ * latest, abandoning a check that has not answered by then, and it does not pause after its last
+ * check.
+ *
+ * `isCancelled` lets the caller end the polling early, when something else has already ended the
+ * task: it is asked before every check, and the polling then returns `pending` (the only case in
+ * which it does).
  */
 export async function runBoundedPolling(
   pollConfig: PollConfig,
   log: ReturnType<typeof createLogger>,
   toolName: string,
+  isCancelled: () => boolean = () => false,
 ): Promise<PollStatusCheck> {
   const intervalMs = pollConfig.intervalMs ?? 5000;
   const maxAttempts = pollConfig.maxAttempts ?? 60;
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const check = await pollConfig.checkStatus();
+  const initialDelayMs = pollConfig.initialDelayMs ?? 0;
+  const deadline = pollConfig.deadlineMs === undefined ? null : Date.now() + pollConfig.deadlineMs;
+  /** Milliseconds left until the deadline; without one, there is always time left. */
+  const left = () => (deadline === null ? Number.POSITIVE_INFINITY : deadline - Date.now());
+  /**
+   * Waits `ms`, or until the deadline if that comes first, and says whether the deadline cut the
+   * wait short. The polling then ends there, whatever the clock reads: a timer can fire a
+   * millisecond early, and a check started in that millisecond would only be abandoned.
+   */
+  const pause = async (ms: number): Promise<boolean> => {
+    const untilDeadline = left();
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(ms, untilDeadline))));
+    return ms >= untilDeadline;
+  };
+
+  const startedAt = Date.now();
+  let checks = 0;
+  let timeUp = initialDelayMs > 0 ? await pause(initialDelayMs) : false;
+  for (let attempt = 1; !timeUp && attempt <= maxAttempts && left() > 0; attempt++) {
+    if (isCancelled()) return { status: "pending" };
+    checks += 1;
+    const check = await checkBefore(pollConfig.checkStatus, deadline);
     if (check.status !== "pending") return check;
     log.info(
       { tool: toolName },
       `Degraded-polling attempt ${attempt}/${maxAttempts} for ${toolName} — still pending`,
     );
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    // Bound by the clock, there is nothing to wait for after the last check.
+    if (deadline !== null && attempt === maxAttempts) break;
+    timeUp = await pause(intervalMs);
   }
+  if (isCancelled()) return { status: "pending" };
+  if (pollConfig.onTimeout) return { ...pollConfig.onTimeout(), timedOut: true };
+  // Under a deadline the number of checks and the time are whatever the clock allowed.
+  const spent =
+    deadline === null
+      ? `${maxAttempts} attempts (${(maxAttempts * intervalMs) / 1000}s)`
+      : `${checks} attempts (${Math.round((Date.now() - startedAt) / 1000)}s)`;
   return {
     status: "failed",
-    error: `Polling timed out after ${maxAttempts} attempts (${(maxAttempts * intervalMs) / 1000}s) without reaching a terminal state.`,
+    error: `Polling timed out after ${spent} without reaching a terminal state.`,
+    timedOut: true,
   };
+}
+
+/** How long a task's check of an event against the resource's state may hold the events stream. */
+const EVENT_CONFIRMATION_LIMIT_MS = 5000;
+
+/** `answer`, or `fallback` if it has not come within `ms` or it fails. */
+async function answerWithin<T>(answer: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeUp = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  try {
+    return await Promise.race([answer.catch(() => fallback), timeUp]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * One status check that is given until `deadline` (a time in ms, or null for no limit) to answer.
+ * A check that has not answered by then is abandoned and counts as pending; what it answers
+ * later, or its failure, is ignored.
+ */
+async function checkBefore(
+  checkStatus: () => Promise<PollStatusCheck>,
+  deadline: number | null,
+): Promise<PollStatusCheck> {
+  if (deadline === null) return checkStatus();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeUp = new Promise<PollStatusCheck>((resolve) => {
+    timer = setTimeout(() => resolve({ status: "pending" }), Math.max(0, deadline - Date.now()));
+  });
+  try {
+    return await Promise.race([checkStatus(), timeUp]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -734,9 +1017,10 @@ export async function safeStoreTaskResult(
   payload: object,
   log: ReturnType<typeof createLogger>,
   toolName: string,
-): Promise<void> {
+): Promise<boolean> {
   try {
     await taskStore.storeTaskResult(taskId, status, payload);
+    return true;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("terminal status")) {
@@ -744,9 +1028,10 @@ export async function safeStoreTaskResult(
         { tool: toolName },
         `Task ${taskId} already terminal (likely client-cancelled) — dropping late ${status} result`,
       );
-      return;
+      return false;
     }
     log.error({ tool: toolName, err }, `Failed to store ${status} result for task ${taskId}`);
+    return false;
   }
 }
 
@@ -832,6 +1117,21 @@ export function buildCallToolResultPayload(result: unknown, hasOutputSchema = fa
 function buildErrorResultPayload(error: unknown): object {
   const msg = typeof error === "string" ? error : String(error);
   return { isError: true, content: [{ type: "text", text: msg }] };
+}
+
+/**
+ * The failed-task payload for whatever a tool's `execute` threw: a tool error built with
+ * `ctx.toolError` is already the payload, and is kept whole (its remediation text included); an
+ * upstream refusal keeps its HTTP status, as it does when a sync tool's call is refused.
+ */
+function failedTaskPayload(err: unknown, toolName: string): object {
+  if (isMcpError(err)) return err as object;
+  if (err instanceof FileIngestionError) return err.toMcpError();
+  if (err instanceof HumanActionRequiredError) {
+    return buildToolError({ operation: toolName, upstream: err, remediation: err.remediation });
+  }
+  if (err instanceof UpstreamHttpError) return mapUpstreamError(err, { operation: toolName });
+  return buildErrorResultPayload(err instanceof Error ? err.message : String(err));
 }
 
 function isMcpError(val: unknown): boolean {

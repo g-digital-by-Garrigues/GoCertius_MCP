@@ -85,6 +85,11 @@ export class IdempotencyCache<T = unknown> {
     });
   }
 
+  /** Forget an entry, so the next identical call runs again instead of being answered from here. */
+  delete(toolName: string, key: string): void {
+    this.lru.delete(`${toolName}:${key}`);
+  }
+
   get size(): number {
     return this.lru.size;
   }
