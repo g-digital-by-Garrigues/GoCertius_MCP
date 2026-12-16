@@ -166,6 +166,11 @@ This node requires a "GoCertius API" credential with the following fields:
 
 ## Upgrading
 
+### From 2.2.0
+
+**Nothing to do.** Same operations, same fields, same credential: nothing in the connector
+changed in this version.
+
 ### From 2.1.3
 
 **Your credential does not change, and your workflows keep working.** One thing to check:

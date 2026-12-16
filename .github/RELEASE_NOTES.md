@@ -1,57 +1,60 @@
-# GoCertius MCP v2.2.0
+# GoCertius MCP v2.3.0
 
-Dossier certification waits for its result over MCP, and the n8n connector loses a field
-that never worked. **For the MCP server there is nothing to do**: the same 99 tools, the
-same variables, the same Docker image and commands.
+Over HTTP, the server now takes each caller's own user key. **Over stdio nothing changes**
+(npx, or a client that launches the server as a command): the same 99 tools, the same
+variables and commands. The n8n connector does not change.
 
 ## Changed in the MCP server
 
-**Certifying a dossier waits for the result.** `dossier_certify` and
-`dossier_group_certify` used to return as soon as the platform accepted the call, and the
-agent had to poll `dossier_get`. They now wait up to 45 seconds and return CERTIFIED, or
-an error if the dossier went back to DRAFT. When the time runs out, the result says what
-was last seen (CERTIFYING, or UNKNOWN) and the certification carries on. A client that
-supports MCP Tasks gets them as tasks; any other client gets the outcome as the call's
-own answer. After a server error from `dossier_group_certify`'s call, the tool checks
-whether the dossier was created and says so, instead of advising a retry.
+**Over HTTP, each caller sends its own user key.** In HTTP mode (`MCP_TRANSPORT=http`, the
+mode the Docker image starts in) every request to `/mcp` carries
+`Authorization: Bearer <your user key>`. The server exchanges the key with the platform for
+a session, keeps that session until shortly before it expires, and runs the request with
+it, so the server holds no credential of its own. Until now this mode accepted only a
+session token: a client that had a user key got `401` on every request, and so did the
+Docker image run with `-e MCP_AUTH_USER_KEY`.
 
-**Their descriptions tell a refused call from an outcome that is not known yet**, and say
-what to do in each case.
+- No header → `401`. A key the platform refuses (wrong, expired or revoked) → `401` with
+  `invalid_token`. The platform unreachable during the exchange → `503`.
+- The key never appears in the server's logs.
+- A session token in the header still works as before, except with `MCP_HTTP_PUBLIC=true`:
+  there it is refused unless token introspection or `MCP_ALLOW_UNVERIFIED_BEARER=true`
+  covers it.
+- `MCP_HTTP_PUBLIC=true` no longer needs token introspection to start, because the exchange
+  verifies every key. It still needs `MCP_ALLOWED_ORIGINS` or `MCP_ALLOWED_HOSTS`.
+- Over stdio the server signs in with `MCP_AUTH_USER_KEY`, as before.
 
-**The repository's API skill for Claude Code (`gocertius-suite-api`) is 1.2.1**, up from
-1.1.0. It documents the platform's event stream (Server-Sent Events): how to subscribe,
-the events production sends and their payloads. It also says that a signature request
-is finished at COMPLETED, not at FULLY_SIGNED.
+To run the image as an HTTP service:
+
+```bash
+docker run --rm -p 127.0.0.1:8080:8080 gdigital/gocertius:2.3.0
+```
+
+and point the client at `http://127.0.0.1:8080/mcp` with that header.
+
+**Over HTTP, cached results are kept per caller.** Two callers sending the same input to the
+same tool within its idempotency window (60 seconds for write tools, 24 hours for the replay
+of a long-running task) could get each other's result.
+
+**`/healthz` reports the real version.** Under the Docker image and `npx` it said `0.0.1`.
+
+**`session_login`'s error no longer says the server already retried three times**, which was
+no longer true.
+
+**The README no longer lists Smithery**, which closed its publishing on 31 October 2026.
 
 ## Changed in the n8n connector
 
-**The File URL field is gone** from **Evidence → Create** and **Signature → Signature
-Request Add Document**. Its description said the file would be downloaded and uploaded
-for you. That is what the MCP server does, in its own code; the node sent the URL to the
-API, which ignored it. The evidence or the document was registered and never received
-its file, and a signature document left that way stays PENDING and blocks the activation.
-To upload the file, PUT its exact bytes to the presigned URL the operation returns
-(`uploadFileUrl`, or `URL` for a signature document) with an HTTP Request node, with the
-header `x-amz-checksum-sha256` set to the base64 of the file's raw SHA-256 digest.
-
-**Operations are named by their action under their resource.** Under Case File, "Create
-Case File" is now "Create"; the same goes for Chat, Dossier, Dossier Evidence and Evidence, and "Login Session" is now
-"Login". The actions list you see when adding a node keeps the full name ("Create case
-file"), and saved workflows are not affected.
-
-**Certify and Certify Dossier Group return at once, as before.** Only the MCP server
-waits for the certificate. Their descriptions now say how to read the result: get the
-dossier until its status is CERTIFIED (DRAFT means the certification failed).
-
-**No description sends you to something the connector does not have.** Several texts
-recommended a tool of the MCP server that is not an operation of the node; they now say
-what to do in n8n.
-
-**The icon follows n8n's light and dark themes.**
+Nothing: the same operations, fields and credential. Its version follows the server's.
 
 ## Upgrading the n8n connector
 
 <!-- N8N_UPGRADE -->
+### From 2.2.0
+
+**Nothing to do.** Same operations, same fields, same credential: nothing in the connector
+changed in this version.
+
 ### From 2.1.3
 
 **Your credential does not change, and your workflows keep working.** One thing to check:
