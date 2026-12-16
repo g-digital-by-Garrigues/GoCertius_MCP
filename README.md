@@ -4,7 +4,6 @@
 [![npm downloads](https://img.shields.io/npm/dm/@g-digital/mcp-gocertius)](https://www.npmjs.com/package/@g-digital/mcp-gocertius)
 [![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![provenance](https://img.shields.io/badge/npm-provenance-green)](https://www.npmjs.com/package/@g-digital/mcp-gocertius)
-[![smithery badge](https://smithery.ai/badge/g-digital/gocertius)](https://smithery.ai/servers/g-digital/gocertius)
 
 GoCertius MCP: evidence, simple and two-factor advanced e-signature, dossiers, notifications, chats.
 
@@ -26,7 +25,6 @@ This MCP is published to every major MCP distribution channel by the [g-digital 
 | **Docker Hub** | `docker pull gdigital/gocertius:latest` — [hub.docker.com/r/gdigital/gocertius](https://hub.docker.com/r/gdigital/gocertius) |
 | **MCP Official Registry** | Auto-discovered as `io.github.g-digital-by-Garrigues/gocertius` — [registry.modelcontextprotocol.io](https://registry.modelcontextprotocol.io/v0/servers/io.github.g-digital-by-Garrigues/gocertius) |
 | **n8n community node** | Install `@g-digital/n8n-nodes-gocertius` in n8n Settings → Community Nodes — [npmjs.com/package/@g-digital/n8n-nodes-gocertius](https://www.npmjs.com/package/@g-digital/n8n-nodes-gocertius) |
-| **Smithery** | `smithery mcp install g-digital/gocertius` — [smithery.ai/servers/g-digital/gocertius](https://smithery.ai/servers/g-digital/gocertius) |
 
 Every channel ships the same MCP server contract; the tools and environment configuration below apply regardless of which install path you choose.
 
@@ -231,19 +229,34 @@ Add to your `~/.claude.json` or `claude_desktop_config.json`:
 
 ### Docker
 
+The image serves MCP over HTTP on port 8080. Each MCP client sends its own user key as `Authorization: Bearer <your user key>` and the server exchanges it for a session token, so the container holds no credential of its own:
+
 ```bash
-docker run --rm -i \
-  -e MCP_AUTH_USER_KEY=your-user-key \
-  -e MCP_API_BASE_URL=https://api-gocertius.gocertius.io \
-  gdigital/gocertius:latest
+docker run --rm -p 127.0.0.1:8080:8080 gdigital/gocertius:latest
 ```
+
+Then point your client at `http://127.0.0.1:8080/mcp` with that header. For Claude Code (`.mcp.json` or `~/.claude.json`):
+
+```json
+{
+  "mcpServers": {
+    "gocertius": {
+      "type": "http",
+      "url": "http://127.0.0.1:8080/mcp",
+      "headers": { "Authorization": "Bearer your-user-key" }
+    }
+  }
+}
+```
+
+To target another environment, add `-e MCP_API_BASE_URL=<API root>` to `docker run`.
 
 ## Environment Variables
 
 | Name | Required | Secret | Description |
 | --- | --- | --- | --- |
 | `MCP_ALLOW_INSECURE_FILE_URL` | No | No | Set to "true" to allow plain http:// fileUrl downloads in evidence_create (default https-only). Private/internal addresses are rejected regardless (resolution-time check; see the documented DNS TOCTOU limitation in the hosted-deployment runbook). |
-| `MCP_ALLOW_UNVERIFIED_BEARER` | No | No | Escape hatch for MCP_HTTP_PUBLIC=true WITHOUT inbound-token introspection: set to "true" ONLY when an upstream gateway already verifies Bearer tokens. The server logs a prominent warning and forwards tokens upstream unverified. |
+| `MCP_ALLOW_UNVERIFIED_BEARER` | No | No | Only for callers that send a session token instead of a user key: with MCP_HTTP_PUBLIC=true and no introspection, set to "true" ONLY when an upstream gateway already verifies those tokens. The server logs a prominent warning and forwards them upstream unverified. User keys are always verified by the exchange and do not need this. |
 | `MCP_ALLOWED_HOSTS` | No | No | Comma-separated allowed Host headers. Empty = Host validation disabled (default). When set, requests with a Host outside the list are rejected. |
 | `MCP_ALLOWED_ORIGINS` | No | No | Comma-separated allowed browser Origins (DNS-rebinding defense). Empty = reject any request carrying an Origin header; non-browser clients (CLI/SDK) send no Origin and are always allowed. Use '*' to allow all. |
 | `MCP_API_BASE_URL` | Yes | No | Upstream API root. Required only when MCP_AUTH_USER_KEY is also set: your user key is exchanged for a session token against this host, and the server will not start without both. Not required for a credential-less deployment (inbound Bearer only). |
@@ -254,7 +267,7 @@ docker run --rm -i \
 | `MCP_FILE_URL_ALLOWED_HOSTS` | No | No | Comma-separated hostnames. When set, a "url" file source's host must be in this list, checked before any network call. Empty (default) = no restriction. |
 | `MCP_HTTP_HOST` | No | No | Interface the HTTP transport binds to. Default 127.0.0.1 (localhost only). Set 0.0.0.0 to expose on all interfaces (containers do this automatically). |
 | `MCP_HTTP_MAX_BODY_BYTES` | No | No | Maximum accepted POST /mcp request-body size in bytes (default 16777216 = 16 MiB — sized so base64 file uploads within the documented tool limits fit). Oversized requests get a 413 JSON-RPC error before/while reading — closes a memory-exhaustion DoS vector in public deployments. Note: base64 file sources are capped by this limit BEFORE MCP_FILE_MAX_BYTES applies. |
-| `MCP_HTTP_PUBLIC` | No | No | Set to "true" for public/multi-tenant deployments. Activates Host validation and refuses to start unless (1) MCP_ALLOWED_ORIGINS or MCP_ALLOWED_HOSTS is set AND (2) inbound Bearer introspection is configured (MCP_SVC_INTROSPECT_URL + MCP_SVC_CLIENT_ID/SECRET) or MCP_ALLOW_UNVERIFIED_BEARER=true is set explicitly (fail-closed). |
+| `MCP_HTTP_PUBLIC` | No | No | Set to "true" for public/multi-tenant deployments. Activates Host validation and refuses to start unless MCP_ALLOWED_ORIGINS or MCP_ALLOWED_HOSTS is set (fail-closed). Each caller authenticates with its own user key in Authorization: Bearer; the server exchanges it with the platform, which refuses a bad key, so no token introspection is needed. A session token sent instead of a user key is refused unless introspection (MCP_SVC_INTROSPECT_URL + MCP_SVC_CLIENT_ID/SECRET) or MCP_ALLOW_UNVERIFIED_BEARER=true covers it. |
 | `MCP_OTEL_ENABLED` | No | No | Set to "true" to emit OpenTelemetry traces/metrics (requires @opentelemetry/sdk-node to be installed separately). Off by default — zero overhead for npx/stdio users. |
 | `MCP_SVC_CLIENT_ID` | No | No | Client ID this server presents to the introspection endpoint above (its resource-server credentials). Only needed alongside MCP_SVC_INTROSPECT_URL; it does not authenticate you to GoCertius. |
 | `MCP_SVC_CLIENT_SECRET` | No | Yes | Client secret this server presents to the introspection endpoint above (its resource-server credentials). Only needed alongside MCP_SVC_INTROSPECT_URL; it does not authenticate you to GoCertius. (See https://www.gocertius.io for credential acquisition.) |

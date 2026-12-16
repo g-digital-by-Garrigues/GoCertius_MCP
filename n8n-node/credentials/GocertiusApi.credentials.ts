@@ -1,4 +1,4 @@
-// GoCertius credential for n8n — @g-digital/n8n-nodes-gocertius 2.2.0. Generated file: do not edit by hand.
+// GoCertius credential for n8n — @g-digital/n8n-nodes-gocertius 2.3.0. Generated file: do not edit by hand.
 // Architecture: REST-direct (Epic 12 ADR 0008). Token: fetched by the node for
 // session/token auth; for the OAuth2 service-account style, n8n's oAuth2Api acquires it.
 
