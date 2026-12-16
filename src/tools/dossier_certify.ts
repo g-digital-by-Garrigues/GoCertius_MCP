@@ -45,9 +45,10 @@ export const dossier_certify = defineTool({
     "dossierId, caseFileId, and at least one evidence linked with dossier_evidence_link, all " +
     "COMPLETED and no more than the platform's maximum, else 409. The dossier goes DRAFT → " +
     "CERTIFYING → CERTIFIED within seconds, or back to DRAFT if certification fails. Read the " +
-    "result: status CERTIFIED means it is done, so download with dossier_document_url; an error " +
-    "saying the dossier is back in DRAFT means certification failed, and the call can be " +
-    "repeated; any other result means the outcome is not known yet, so poll dossier_get until " +
+    "result: status CERTIFIED means it is done, so download with dossier_document_url; an " +
+    "error saying the dossier is back in DRAFT means certification failed, and the call can be " +
+    "repeated; any other error means the call was refused: fix the cause before calling it " +
+    "again; any other answer means the outcome is not known yet, so poll dossier_get until " +
     "CERTIFIED (DRAFT there means it failed) and do not certify again meanwhile. For one " +
     "evidence group, dossier_group_certify creates and certifies in one call.",
   inputSchema,
