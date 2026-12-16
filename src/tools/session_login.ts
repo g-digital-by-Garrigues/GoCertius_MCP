@@ -76,13 +76,12 @@ export const session_login = defineTool({
     // caches the result and clamps the expiry. `token` is already live for every other tool,
     // so it is used directly below rather than exchanged a second time.
     //
-    // Failures are re-framed rather than propagated: AuthSession throws a plain Error
-    // ("Auth failed after 3 attempts: ..."), which mapUpstreamError classifies as a
-    // network fault and advertises as "transient — retry in a moment". A rejected or
-    // expired user key is neither transient nor retryable, and AuthSession has ALREADY
-    // retried three times — so that advice makes an agent re-exchange a 12-month
-    // credential in a loop, which is the auth-endpoint rate-limit shape the E15 retro
-    // exists to prevent.
+    // Failures are re-framed rather than propagated: mapUpstreamError would classify the
+    // error as a network fault and advertise it as "transient — retry in a moment". A
+    // rejected or expired user key is neither transient nor retryable — the platform's 401
+    // is final (#139: CredentialRejectedError, which AuthSession does not retry) — so that
+    // advice makes an agent re-exchange a 12-month credential in a loop, which is the
+    // auth-endpoint rate-limit shape the E15 retro exists to prevent.
     let token: string;
     let expiresAt: number;
     try {
@@ -92,9 +91,10 @@ export const session_login = defineTool({
         operation: "session_login",
         upstream: err,
         remediation:
-          "The server already retried three times, so this will not clear on its own: check " +
-          "that MCP_AUTH_USER_KEY is current (user keys expire and can be revoked) and that " +
-          "MCP_API_BASE_URL points at the right API root. Do not call session_login in a loop.",
+          "This will not clear on its own: check that the user key is current (user keys expire " +
+          "and can be revoked) — MCP_AUTH_USER_KEY, or the key your MCP client sends in " +
+          "Authorization: Bearer — and that MCP_API_BASE_URL points at the right API root. Do not " +
+          "call session_login in a loop.",
       });
     }
 
