@@ -27,7 +27,7 @@ and give me its certificate. Use case file <caseFileId>.
 2. `evidence_upload` — registers the PDF as an evidence and uploads its bytes (the hash is computed for you)
 3. `evidence_get` — until the evidence is `COMPLETED` (`dossier_group_certify` leaves out, without an error, any evidence that is not)
 4. `evidence_seal` — `evidencesCount: 1`; returns immediately, then poll `evidence_group_list` until the group is `CLOSED`
-5. `dossier_group_certify` — creates and certifies the group's certificate (a dossier; GoCertius uses its standard template when no `modelId` is given); poll `dossier_get` until `CERTIFIED`
+5. `dossier_group_certify` — creates and certifies the group's certificate (a dossier; GoCertius uses its standard template when no `modelId` is given); it waits and returns `status: CERTIFIED`; if it returns `CERTIFYING` or `UNKNOWN` instead, poll `dossier_get` until `CERTIFIED`
 6. `dossier_document_url` — the certificate PDF
 
 **Sample agent response:**
@@ -156,10 +156,10 @@ certificate, but leave out the file titled "borrador-v1.pdf".
 2. `evidence_list` — finds the id of "borrador-v1.pdf" (evidences created through the API start with `relevant: true`) and checks every evidence is `COMPLETED`: `dossier_group_certify` leaves out any other without an error
 3. `evidence_update` — `relevant: false` on that evidence; `evidence_get` confirms it (the update returns no body)
 4. `dossier_group_certify` — without `evidenceIds`, so it certifies only the group's relevant evidences
-5. `dossier_get` — until the dossier is `CERTIFIED`; then `dossier_document_url` for the PDF
+5. `dossier_document_url` — the PDF, once `dossier_group_certify` has returned `status: CERTIFIED` (had it returned `CERTIFYING` or `UNKNOWN`, `dossier_get` until `CERTIFIED` first)
 
 **Sample agent response:**
-> "borrador-v1.pdf" is now marked as not relevant, so certificate `<dossierId>` covers the other evidences of "Contrato y anexos". It is certifying; once it is CERTIFIED I'll send you the PDF link.
+> "borrador-v1.pdf" is now marked as not relevant, so certificate `<dossierId>` covers the other evidences of "Contrato y anexos". It is certified: here is the PDF link <url>.
 
 ---
 

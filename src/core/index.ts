@@ -51,7 +51,7 @@ export type { ServerConfig } from "./server.js";
 // Server wiring
 export { createServer, NON_OBJECT_SCHEMA_WRAPPER_KEY } from "./server.js";
 // Dossier certification as a bounded task (GoCertius, EAD Enterprise Suite)
-export { dossierCertificationPolling } from "./tasks/dossier-certification.js";
+export { dossierCertificationPolling, startDossierExpress } from "./tasks/dossier-certification.js";
 export type { TaskState, TaskStatus } from "./tasks/index.js";
 // Tasks
 export { generateTaskId, InMemoryTaskStore, taskStore } from "./tasks/index.js";

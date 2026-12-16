@@ -7,6 +7,7 @@
  * What both share lives here, so that the same outcome gives the same result whichever arrives
  * first.
  */
+import { toolError, UpstreamHttpError } from "../errors/index.js";
 import type { PollConfig, PollStatusCheck } from "../tools/index.js";
 
 /** First status read this long after the certify call was accepted, then one every interval. */
@@ -25,9 +26,14 @@ const WAIT_LIMIT_MS = 45_000;
 export const DOSSIER_CERTIFICATION_FAILED_MESSAGE =
   "The platform could not certify the dossier. It is back in DRAFT: certify it again with dossier_certify.";
 
-/** What to do with a dossier whose certification was accepted and has not been seen to end. */
-const WHAT_NEXT =
-  "Do not call dossier_certify again: poll dossier_get until its status is CERTIFIED (done), " +
+/**
+ * What to do with a dossier whose certification was accepted and has not been seen to end. It
+ * names the tool that started it: after dossier_group_certify the dossier exists, under the id
+ * given, so calling that tool again would only fail on the id or, with a new one, make a second
+ * dossier. A failed certification is retried on the dossier itself, with dossier_certify.
+ */
+const whatNext = (startedBy: string): string =>
+  `Do not call ${startedBy} again: poll dossier_get until its status is CERTIFIED (done), ` +
   "or DRAFT (it failed, and then dossier_certify can be called again).";
 
 /** The task's result once the dossier is certified. */
@@ -48,9 +54,9 @@ export function dossierCertificationOutcome(dossierId: string, status: unknown):
 }
 
 /**
- * The bounded status reads of a `dossier_certify` task. `readStatus` returns the dossier's
- * current status, or throws when the read fails: a failed read decides nothing, the next one may
- * work.
+ * The bounded status reads of a `dossier_certify` or `dossier_group_certify` task. `readStatus`
+ * returns the dossier's current status, or throws when the read fails: a failed read decides
+ * nothing, the next one may work. `startedBy` is the tool whose call started the certification.
  *
  * When the time is up the task ends as completed, not failed: the certification was accepted and
  * may well be running, and an error would invite the agent to certify again a dossier that is not
@@ -70,6 +76,7 @@ export function dossierCertificationOutcome(dossierId: string, status: unknown):
 export function dossierCertificationPolling(
   dossierId: string,
   readStatus: () => Promise<unknown>,
+  startedBy: "dossier_certify" | "dossier_group_certify" = "dossier_certify",
 ): PollConfig {
   /**
    * What the task last saw of the dossier: the status its latest polling read returned (nothing
@@ -116,7 +123,7 @@ export function dossierCertificationPolling(
             result: {
               dossierId,
               status: "CERTIFYING",
-              note: `The dossier was still CERTIFYING when the wait ended. ${WHAT_NEXT}`,
+              note: `The dossier was still CERTIFYING when the wait ended. ${whatNext(startedBy)}`,
             },
           }
         : {
@@ -124,8 +131,50 @@ export function dossierCertificationPolling(
             result: {
               dossierId,
               status: "UNKNOWN",
-              note: `The certification was accepted, but the dossier's status could not be read before the wait ended. ${WHAT_NEXT}`,
+              note: `The certification was accepted, but the dossier's status could not be read before the wait ended. ${whatNext(startedBy)}`,
             },
           },
   };
+}
+
+/**
+ * Makes dossier_group_certify's express call (`start`), which creates the dossier under `dossierId`,
+ * links the group's evidences and starts the certification, all in one transaction.
+ *
+ * A refusal (4xx) left nothing behind, so it is passed on as it is (and a 401 still renews the
+ * session). A 5xx, or no answer, says less: the error may have come after the transaction was
+ * saved, and an id already in use is itself a 500 (the platform does not look for it before it
+ * writes). One read of the dossier by that id tells. When there is one, the agent is told so,
+ * because the usual advice for a 5xx, to retry, is wrong here: the same id fails again, and a new
+ * one makes a second dossier. When there is none, or the read fails too, the call's own error
+ * stands.
+ */
+export async function startDossierExpress(
+  dossierId: string,
+  start: () => Promise<void>,
+  readStatus: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await start();
+  } catch (err) {
+    if (err instanceof UpstreamHttpError && err.status > 0 && err.status < 500) throw err;
+    let status: unknown;
+    try {
+      status = await readStatus();
+    } catch {
+      throw err;
+    }
+    const shown = typeof status === "string" ? status : "not known";
+    throw toolError({
+      operation: "dossier_group_certify",
+      upstream: err,
+      remediation:
+        `A dossier with id ${dossierId} exists (status ${shown}): this call may have created ` +
+        "it before the error, or the id was already in use. Do not call " +
+        "dossier_group_certify again with this id. Follow that dossier with dossier_get " +
+        "(CERTIFYING: in progress; CERTIFIED: done; DRAFT: not certified, dossier_certify " +
+        "certifies it), or give a new id for a new dossier.",
+      suggestedTool: "dossier_get",
+    });
+  }
 }

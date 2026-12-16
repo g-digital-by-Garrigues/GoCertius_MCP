@@ -29,7 +29,7 @@ Create certified dossiers — a certificate (PDF) that bundles one or more evide
    - `dossier_certify` with `caseFileId` and `dossierId`
    - Answers 409 when no evidence is linked, when any linked evidence is not `COMPLETED`, or when there are more than the platform's maximum
    - Dossier transitions `DRAFT` → `CERTIFYING` → `CERTIFIED`, or back to `DRAFT` if certification fails
-   - The call waits for the outcome, up to 45 s, and returns it: `status: CERTIFIED` means done; an error saying the dossier is back in `DRAFT` means it failed, and `dossier_certify` can be called again
+   - The call waits for the outcome, up to 45 s, and returns it: `status: CERTIFIED` means done; an error saying the dossier is back in `DRAFT` means it failed, and `dossier_certify` can be called again; any other error means the call was refused: fix the cause before calling it again
    - If the result says `status: CERTIFYING` (or `UNKNOWN`: the status could not be read), the outcome was not known when the wait ended: poll `dossier_get` until `CERTIFIED` (back at `DRAFT` = it failed) and do not certify again meanwhile
 
 ## Express flow (single group)
@@ -40,7 +40,13 @@ dossier_group_certify  id=<uuid>  caseFileId=<id>  evidenceGroupId=<group-id>
   [evidenceIds=["uuid1","uuid2"]]   ← optional: filter specific evidences within the group
 ```
 
-The express endpoint creates AND certifies in one call. Do NOT call it in parallel with the same `id` — the first call creates and certifies immediately, subsequent calls fail.
+It creates the dossier under the `id` you give (the API returns no body: that `id` is the `dossierId`) and certifies it. Like `dossier_certify`, the call waits for the outcome, up to 45 s, and returns it:
+- `status: CERTIFIED` means done: `dossier_document_url` for the PDF
+- an error saying the dossier is back in `DRAFT` means certification failed. The dossier exists, so certify it again with `dossier_certify` (`dossierId` = that `id`), not with this tool
+- `status: CERTIFYING` (or `UNKNOWN`: the status could not be read) means the outcome was not known when the wait ended: poll `dossier_get` until `CERTIFIED` (back at `DRAFT` = it failed) and do not call it again meanwhile
+- any other error means the call was refused, and nothing was created (it is one transaction): fix the cause and call it again with the same `id` (a new one would make a second dossier if the call did go through). The exception is an error that says a dossier with that `id` exists, after a 5xx: then follow that dossier with `dossier_get`, and give a new `id` for a new dossier
+
+Use each `id` once. Repeating the identical call while it runs, or after it ended `CERTIFIED`, returns the same task or result for five minutes from the first call; any other second call with the same `id` fails, because the dossier already exists.
 
 **It certifies only `COMPLETED` evidences.** Any other — still processing, or an id not in the group — is left out **without an error**; it answers 409 only when no `COMPLETED` evidence remains. Wait until every evidence is `COMPLETED` (`evidence_get` / `evidence_list`) before calling it.
 
@@ -98,7 +104,7 @@ After linking, inspect or remove linked evidences:
 | Mistake | Effect | Fix |
 |---|---|---|
 | Call `dossier_certify` without linking evidences first | 409 | Always call `dossier_evidence_link` before `dossier_certify` |
-| Call `dossier_group_certify` in parallel with same `id` | Race condition — first certifies, rest fail | Use express only once per dossier; use full flow for multiple groups |
+| Call `dossier_group_certify` again with the same `id` | While it runs, or once it ended `CERTIFIED`, the identical call returns the first one's task or result (five minutes from the first call); any other fails, saying the dossier exists | Use each `id` once; after a failed certification use `dossier_certify` on that `id` |
 | Missing `caseFileId` in `dossier_certify` or `dossier_evidence_link` | Empty network error | Both require `caseFileId` — always pass it explicitly |
 | Link evidences from an unsealed group | Allowed — linking checks only that the ids belong to the case file | Sealing the group first is advised; `dossier_certify` still needs every linked evidence `COMPLETED` (409 otherwise) |
 | `dossier_group_certify` while an evidence is still processing | That evidence is left out, without an error | Wait until every evidence is `COMPLETED` (`evidence_get` / `evidence_list`) |
