@@ -11,16 +11,23 @@
  *   DELETE /mcp   — 405 (no session to delete)
  *   GET  /healthz — health check (no auth required)
  *
- * Per-request JWT: extracted from Authorization: Bearer <jwt> (STR-E8-01).
+ * Per-request credential from Authorization: Bearer — the caller's session JWT (STR-E8-01) or,
+ * on GoCertius and EAD Enterprise Suite, the caller's User Key, exchanged by the server (#139).
  * Correlation ID: generated per request, forwarded in X-Correlation-Id (STR-E8-03).
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { CredentialRejectedError } from "../auth/errors.js";
+import { credentialHash, type RemoteUserKeySessions } from "../auth/remote-user-key.js";
+import type { AuthSession } from "../auth/session.js";
 import { createLogger } from "../logger.js";
-import { httpRequestContext } from "./request-context.js";
+import { type HttpRequestContext, httpRequestContext } from "./request-context.js";
 
 const startedAt = Date.now();
 const log = createLogger();
@@ -39,6 +46,45 @@ function decodeJwtPayload(jwt: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A JWT is three dot-separated segments. A User Key is `base64(uuid + separator + secret)` (g-certius-back,
+ * UserKey.decodeKey) and the base64 alphabet has no dot, so the two never look alike.
+ */
+export function looksLikeJwt(token: string): boolean {
+  return token.split(".").length === 3;
+}
+
+/**
+ * Version for /healthz, read from the package.json nearest to this module — the published package's own when
+ * bundled into dist/server.js. `npm_package_version` exists only under `npm run` (and under `npx` it can name
+ * the CALLER's project), so the Docker image and `node dist/server.js` reported "0.0.1" (#139).
+ */
+let cachedPackageVersion: string | undefined;
+function packageVersion(): string {
+  if (cachedPackageVersion !== undefined) return cachedPackageVersion;
+  let version: string | undefined;
+  try {
+    let dir = dirname(fileURLToPath(import.meta.url));
+    for (let i = 0; i < 5 && version === undefined; i++) {
+      try {
+        const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
+          version?: unknown;
+        };
+        if (typeof pkg.version === "string") version = pkg.version;
+        break; // the nearest package.json decides, as it does for Node itself
+      } catch {
+        const parent = dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
+  } catch {
+    // import.meta.url not a file URL — fall through to the defaults
+  }
+  cachedPackageVersion = version ?? process.env.npm_package_version ?? "0.0.1";
+  return cachedPackageVersion;
 }
 
 function isJwtExpired(jwt: string): boolean {
@@ -61,19 +107,45 @@ export function jwtIdentity(jwt: string): string {
   return createHash("sha256").update(jwt).digest("hex");
 }
 
-function send401(res: ServerResponse, correlationId: string, message: string): void {
+/**
+ * `userKeyMode` (#139, GoCertius and EAD Enterprise Suite): the server never offers OAuth, so the challenge
+ * asks for a Bearer and nothing else — no `resource_metadata` pointing clients at a discovery document that
+ * does not exist. `credentialsSent` separates "nothing sent" from "sent and refused" (RFC 6750 §3.1).
+ */
+function send401(
+  res: ServerResponse,
+  correlationId: string,
+  message: string,
+  userKeyMode = false,
+  credentialsSent = true,
+): void {
   const body = JSON.stringify({ error: "Unauthorized", message });
-  // Align with the MCP Authorization spec: advertise the protected-resource
+  // Products without user keys (EAD Factory): unchanged — advertise the protected-resource
   // metadata document when MCP_API_BASE_URL is known, else a generic challenge.
   const base = process.env.MCP_API_BASE_URL?.replace(/\/$/, "");
-  const wwwAuthenticate = base
-    ? `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`
-    : 'Bearer error="invalid_token"';
+  const wwwAuthenticate = userKeyMode
+    ? credentialsSent
+      ? 'Bearer error="invalid_token"'
+      : "Bearer"
+    : base
+      ? `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`
+      : 'Bearer error="invalid_token"';
   res.writeHead(401, {
     "Content-Type": "application/json",
     "Content-Length": Buffer.byteLength(body),
     "X-Correlation-Id": correlationId,
     "WWW-Authenticate": wwwAuthenticate,
+  });
+  res.end(body);
+}
+
+/** The platform could not be asked about a User Key (network, timeout, 5xx): not the caller's fault. */
+function send503(res: ServerResponse, correlationId: string, message: string): void {
+  const body = JSON.stringify({ error: "Service Unavailable", message });
+  res.writeHead(503, {
+    "Content-Type": "application/json",
+    "Content-Length": Buffer.byteLength(body),
+    "X-Correlation-Id": correlationId,
   });
   res.end(body);
 }
@@ -190,6 +262,7 @@ export class HttpTransport {
   private requestHandlerFactory: RequestHandlerFactory | null = null;
   private getSseStatus: (() => "connected" | "disconnected" | "unused") | null = null;
   private bearerVerifier: ((jwt: string) => Promise<boolean>) | null = null;
+  private remoteUserKeys: RemoteUserKeySessions | null = null;
   private server: ReturnType<typeof createServer> | null = null;
 
   constructor(
@@ -222,6 +295,36 @@ export class HttpTransport {
    */
   setBearerVerifier(verifier: (jwt: string) => Promise<boolean>): void {
     this.bearerVerifier = verifier;
+  }
+
+  /**
+   * #139 — GoCertius and EAD Enterprise Suite only (server.ts wires it from `ServerConfig.remoteUserKey`):
+   * accept the caller's User Key in `Authorization: Bearer` and exchange it. Unset (EAD Factory) the
+   * transport behaves exactly as before. CONTRACT: call before start() — the public-mode gate reads it.
+   */
+  setRemoteUserKeySessions(sessions: RemoteUserKeySessions): void {
+    this.remoteUserKeys = sessions;
+  }
+
+  /**
+   * Exchange the caller's User Key (or reuse its cached session). The exchange is the verification: the
+   * platform refuses a bad, expired or revoked key with a 401.
+   */
+  private async openUserKeySession(
+    userKey: string,
+    correlationId: string,
+  ): Promise<AuthSession | "rejected" | "unavailable"> {
+    const sessions = this.remoteUserKeys;
+    if (!sessions) return "rejected";
+    try {
+      // A key whose account must accept new legal texts comes back as a session that says so on every
+      // tool call: the platform checks legal texts only after accepting the key (RemoteUserKeySessions).
+      return await sessions.open(userKey);
+    } catch (err) {
+      if (err instanceof CredentialRejectedError) return "rejected";
+      log.warn({ err, correlationId, transport: "http" }, "User Key exchange failed");
+      return "unavailable";
+    }
   }
 
   /**
@@ -267,12 +370,23 @@ export class HttpTransport {
     // env var — so server.ts's fail-soft wiring (MCP_SVC_INTROSPECT_URL set but
     // client credentials missing → boots without a verifier) is caught here too.
     // Non-public mode is untouched: introspection stays opt-in (NFR3, local DX).
+    //
+    // #139 (GoCertius and EAD Enterprise Suite): with User Key sessions wired, the exchange IS the
+    // verification — the platform refuses a bad key — so public mode boots without introspection. Session
+    // tokens sent instead of a key are then refused per request (see POST /mcp below) unless introspection
+    // or MCP_ALLOW_UNVERIFIED_BEARER covers them, so nothing unverified is ever forwarded.
     if (process.env.MCP_HTTP_PUBLIC === "true" && !this.bearerVerifier) {
       if (process.env.MCP_ALLOW_UNVERIFIED_BEARER === "true") {
         log.warn(
           { transport: "http" },
           "MCP_ALLOW_UNVERIFIED_BEARER=true — inbound Bearer tokens will be forwarded upstream " +
             "WITHOUT verification. Only acceptable when an upstream gateway already verifies them.",
+        );
+      } else if (this.remoteUserKeys) {
+        log.info(
+          { transport: "http" },
+          "Public mode: callers authenticate with their own User Key (Authorization: Bearer), verified " +
+            "by exchanging it with the platform. Session tokens sent instead of a User Key are refused.",
         );
       } else {
         throw new Error(
@@ -308,9 +422,8 @@ export class HttpTransport {
         const body = JSON.stringify({
           status: "ok",
           transport: "http",
-          version: process.env.npm_package_version ?? "0.0.1",
-          openapi_snapshot_version:
-            process.env.OPENAPI_SNAPSHOT_VERSION ?? process.env.npm_package_version ?? "0.0.1",
+          version: packageVersion(),
+          openapi_snapshot_version: process.env.OPENAPI_SNAPSHOT_VERSION ?? packageVersion(),
           uptime_seconds: Math.floor((Date.now() - startedAt) / 1000),
           sse_connection: this.getSseStatus?.() ?? "unused",
         });
@@ -350,14 +463,44 @@ export class HttpTransport {
           return;
         }
 
-        const jwt = extractBearer(req);
-        if (!jwt) {
-          send401(res, correlationId, "Missing Authorization: Bearer <jwt>");
+        const userKeyMode = this.remoteUserKeys !== null;
+        const bearer = extractBearer(req);
+        if (!bearer) {
+          send401(
+            res,
+            correlationId,
+            userKeyMode
+              ? "Missing Authorization: Bearer <User Key>"
+              : "Missing Authorization: Bearer <jwt>",
+            userKeyMode,
+            false,
+          );
           return;
         }
-        if (isJwtExpired(jwt)) {
-          send401(res, correlationId, "JWT is expired — refresh upstream and retry");
-          return;
+        // #139: on GoCertius and EAD Enterprise Suite anything that is not a JWT is the caller's User Key.
+        // Elsewhere (EAD Factory) the Bearer is always a token and nothing below changes.
+        const userKey = userKeyMode && !looksLikeJwt(bearer) ? bearer : null;
+        if (!userKey) {
+          // Public mode booted on the strength of the User Key exchange alone: a session token has
+          // nothing to verify it, so it is refused rather than forwarded unverified (Story 3.1, audit S1).
+          if (
+            userKeyMode &&
+            process.env.MCP_HTTP_PUBLIC === "true" &&
+            !this.bearerVerifier &&
+            process.env.MCP_ALLOW_UNVERIFIED_BEARER !== "true"
+          ) {
+            send401(
+              res,
+              correlationId,
+              "This server accepts your User Key in Authorization: Bearer <User Key>, not a session token",
+              userKeyMode,
+            );
+            return;
+          }
+          if (isJwtExpired(bearer)) {
+            send401(res, correlationId, "JWT is expired — refresh upstream and retry", userKeyMode);
+            return;
+          }
         }
 
         // Body cap (Story 3.2, audit S2). Content-Length is rejected before any
@@ -421,10 +564,35 @@ export class HttpTransport {
               // SDK handles malformed JSON
             }
 
-            // Inbound Bearer introspection (Story 2.3) — body is buffered; safe to await.
-            if (!(await this.verifyIntrospection(jwt, correlationId))) {
-              send401(res, correlationId, "Bearer token rejected by introspection");
-              return;
+            // Body is buffered; safe to await the credential check.
+            let context: HttpRequestContext;
+            if (userKey) {
+              const opened = await this.openUserKeySession(userKey, correlationId);
+              if (opened === "rejected") {
+                send401(
+                  res,
+                  correlationId,
+                  "User Key rejected by the platform — check that it is current (user keys expire and can be revoked)",
+                  true,
+                );
+                return;
+              }
+              if (opened === "unavailable") {
+                send503(
+                  res,
+                  correlationId,
+                  "Could not verify the User Key with the platform right now — retry shortly",
+                );
+                return;
+              }
+              context = { authSession: opened, callerId: credentialHash(userKey), correlationId };
+            } else {
+              // Inbound Bearer introspection (Story 2.3).
+              if (!(await this.verifyIntrospection(bearer, correlationId))) {
+                send401(res, correlationId, "Bearer token rejected by introspection", userKeyMode);
+                return;
+              }
+              context = { jwt: bearer, callerId: credentialHash(bearer), correlationId };
             }
 
             try {
@@ -436,7 +604,7 @@ export class HttpTransport {
                 ? await this.requestHandlerFactory(reqTransport)
                 : null;
 
-              await httpRequestContext.run({ jwt, correlationId }, () =>
+              await httpRequestContext.run(context, () =>
                 reqTransport.handleRequest(req, res, parsedBody),
               );
 

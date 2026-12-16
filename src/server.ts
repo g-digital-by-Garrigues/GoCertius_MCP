@@ -206,4 +206,5 @@ notification_send,
 notification_send_with_attachments,
 signature_request_full,
   ],
+  remoteUserKey: { defaultApiBaseUrl: "https://api-gocertius.gocertius.io" },
 });

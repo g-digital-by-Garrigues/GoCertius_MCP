@@ -6,19 +6,29 @@
  * short-lived session JWT. Refresh = re-exchange the key (no interactive step).
  * The AuthSession wrapper handles caching, proactive refresh, and 401 retry.
  */
-import { HumanActionRequiredError } from "./errors.js";
+import { CredentialRejectedError, HumanActionRequiredError } from "./errors.js";
 import type { AuthAdapter, AuthContext } from "./session.js";
 
 export interface UserKeyConfig {
   baseUrl: string;
   userKey: string;
+  /**
+   * How errors name the key's origin (#139). Default `MCP_AUTH_USER_KEY` (the server's own key, stdio and
+   * local HTTP). The remote-mode sessions pass the caller's header instead, so a refused key is never
+   * blamed on a server variable the caller cannot see.
+   */
+  keyLabel?: string;
 }
 
 /** Upper bound on an auth exchange. Without it a hung endpoint blocks every caller. */
 const AUTH_TIMEOUT_MS = 15_000;
 
 export class UserKeyAdapter implements AuthAdapter {
-  constructor(private readonly config: UserKeyConfig) {}
+  private readonly keyLabel: string;
+
+  constructor(private readonly config: UserKeyConfig) {
+    this.keyLabel = config.keyLabel ?? "MCP_AUTH_USER_KEY";
+  }
 
   async login(): Promise<AuthContext> {
     const baseUrl = this.config.baseUrl.replace(/\/+$/, "");
@@ -55,12 +65,22 @@ export class UserKeyAdapter implements AuthAdapter {
             ? body.info.pendingLegalTextCodes.filter((c): c is string => typeof c === "string")
             : [];
           throw new HumanActionRequiredError(
-            `The platform requires the account behind MCP_AUTH_USER_KEY to accept new legal texts${codes.length ? ` (${codes.join(", ")})` : ""} before any session can open.`,
+            `The platform requires the account behind ${this.keyLabel} to accept new legal texts${codes.length ? ` (${codes.join(", ")})` : ""} before any session can open.`,
             "Only a person can do this: sign in to the platform's web app with that account and accept the new legal texts, then call again. Retrying, or changing the key, will not help — tell your user.",
           );
         }
       }
-      throw new Error(`MCP_AUTH_USER_KEY rejected by /user-keys/session: HTTP ${res.status}`);
+      // g-certius-back (origin/pro, user-key.strategy.ts) answers 401 to every bad, expired or revoked key.
+      // A refusal is final for this key: CredentialRejectedError tells AuthSession not to retry it.
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        throw new CredentialRejectedError(
+          `${this.keyLabel} rejected by /user-keys/session: HTTP ${res.status}`,
+          res.status,
+        );
+      }
+      throw new Error(
+        `${this.keyLabel} could not be exchanged at /user-keys/session: HTTP ${res.status}`,
+      );
     }
 
     // Never let the parser's own error escape: on this endpoint the input it would

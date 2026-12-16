@@ -37,7 +37,6 @@ distribution:
   - n8n-node/
   - package-lock.json
   - server.json
-  - smithery.yaml
 field_exceptions:
   package.json:
     distribution:

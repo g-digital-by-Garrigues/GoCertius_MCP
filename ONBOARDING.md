@@ -77,7 +77,8 @@ This package includes step-by-step guides as Claude Code slash-commands. After s
 
 | Symptom | Likely cause | Fix |
 |---------|-------------|-----|
-| `"Missing Authorization: Bearer <jwt>"` | HTTP mode: no Bearer header sent | Use stdio mode (npx) or add the Bearer header to your client |
+| `"Missing Authorization: Bearer <User Key>"` | HTTP mode (Docker, hosted): your client sent no `Authorization` header | Use stdio mode (npx), or have your client send `Authorization: Bearer <your user key>` |
+| `"User Key rejected by the platform"` | HTTP mode: the key in `Authorization` is wrong, expired or revoked | Issue a new user key in the product and put it in your client's header |
 | `"JWT is expired"` | Session token has expired | Claude will auto-refresh; if it fails, restart the server |
 | `"Upstream HTTP 401"` | Wrong credentials | Re-check `MCP_AUTH_USER_KEY` in your config |
 | `"Upstream HTTP 503"` | API temporarily unavailable | Wait 1–2 minutes and retry |

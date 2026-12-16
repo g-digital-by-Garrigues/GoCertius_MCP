@@ -20,8 +20,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ZodRawShape } from "zod";
 import { z } from "zod";
 import { AuthConfigError, detectAuthAdapter } from "./auth/detect.js";
-import { HumanActionRequiredError } from "./auth/errors.js";
+import { CredentialRejectedError, HumanActionRequiredError } from "./auth/errors.js";
 import { createBearerIntrospector } from "./auth/introspect.js";
+import { RemoteUserKeySessions } from "./auth/remote-user-key.js";
 import { executeWithAuthRetry, type ToolAuth } from "./auth/retry.js";
 import type { AuthSession } from "./auth/session.js";
 import { createAuthSession } from "./auth/session.js";
@@ -59,7 +60,7 @@ import { createTaskStore } from "./tasks/task-store.js";
 import type { PollConfig, PollStatusCheck } from "./tools/index.js";
 import { type ToolContext, type ToolSpec, toolRequiresAuth } from "./tools/index.js";
 import { HttpTransport } from "./transport/http.js";
-import { httpRequestContext } from "./transport/request-context.js";
+import { type HttpRequestContext, httpRequestContext } from "./transport/request-context.js";
 import { selectTransport } from "./transport/select.js";
 
 export interface ServerConfig {
@@ -72,6 +73,44 @@ export interface ServerConfig {
    * endpoint that does not exist, and its own bounded polling never ran. Default: enabled.
    */
   sseBridge?: boolean;
+  /**
+   * #139 — GoCertius and EAD Enterprise Suite only (product `authFlows: ["user-key"]`; EAD Factory has no user
+   * keys and never sets it). In HTTP mode a caller may send its User Key as `Authorization: Bearer <User Key>`:
+   * the server exchanges it at `<MCP_API_BASE_URL ?? defaultApiBaseUrl>/user-keys/session` — the host every
+   * generated tool calls, so the session is minted where it will be used — and runs the call on that session.
+   * Absent: the HTTP transport behaves exactly as before.
+   */
+  remoteUserKey?: { defaultApiBaseUrl: string };
+}
+
+/**
+ * The session a tool call runs on (#139).
+ * - stdio: the server's own (MCP_AUTH_USER_KEY or service account).
+ * - HTTP: never the server's own. The caller sent either its session token (`jwt` — the caller's to renew,
+ *   so there is no session here) or its User Key, whose per-key session the transport opened.
+ */
+function sessionForCall(
+  httpCtx: HttpRequestContext | undefined,
+  serverSession: AuthSession | null,
+): AuthSession | null {
+  if (!httpCtx) return serverSession;
+  if (httpCtx.jwt) return null;
+  return httpCtx.authSession ?? null;
+}
+
+/**
+ * A result-cache key confined to the caller (code review 2026-12-16). stdio has one caller and keeps the plain
+ * key; over HTTP the same input from two callers must never share a cached result or a replayed task.
+ */
+function callerScopedKey(key: string, httpCtx: HttpRequestContext | undefined): string {
+  return httpCtx?.callerId ? `${httpCtx.callerId}:${key}` : key;
+}
+
+/** What to check when the credential behind a call is refused — the caller's header key or the server's own. */
+function credentialRemediation(httpCtx: HttpRequestContext | undefined): string {
+  return httpCtx?.authSession
+    ? "Check the User Key your MCP client sends in Authorization: Bearer — user keys expire and can be revoked. Retrying with the same key will not help."
+    : "Check MCP_AUTH_* credentials in your server config.";
 }
 
 /**
@@ -266,6 +305,29 @@ export async function createServer(config: ServerConfig): Promise<void> {
       }
     }
 
+    // #139 — GoCertius and EAD Enterprise Suite: accept the caller's User Key in Authorization: Bearer.
+    // Same host resolution as every generated tool (`MCP_API_BASE_URL ?? <product default>`).
+    if (config.remoteUserKey) {
+      // Exactly the tools' own resolution (`??`), so the session is always minted on the host it is sent to.
+      // Present-but-blank (an unresolved ${...}, an env file copied from .env.example) breaks the tools as
+      // well as the exchange; it is not papered over for one of them (review of 1343c13: the exchange then
+      // worked and every tool call failed as "transient"). It is said loudly at boot instead.
+      const configuredBaseUrl = process.env.MCP_API_BASE_URL;
+      if (configuredBaseUrl !== undefined && configuredBaseUrl.trim() === "") {
+        log.warn(
+          { transport: "http" },
+          "MCP_API_BASE_URL is set but empty — every tool call and every User Key exchange will fail " +
+            `(503). Remove the variable to use ${config.remoteUserKey.defaultApiBaseUrl}, or set the API root.`,
+        );
+      }
+      const exchangeBaseUrl = configuredBaseUrl ?? config.remoteUserKey.defaultApiBaseUrl;
+      transport.setRemoteUserKeySessions(new RemoteUserKeySessions(exchangeBaseUrl));
+      log.info(
+        { transport: "http" },
+        "Callers may authenticate with their own User Key (Authorization: Bearer <User Key>).",
+      );
+    }
+
     // Stateless mode (Story 4.1, ADR-A8 amended): a fresh McpServer is constructed and
     // connected for EVERY request (matching the MCP SDK's own stateless reference example),
     // sharing the process-wide taskStore/authSession/idempotency/sseBridge singletons.
@@ -386,25 +448,30 @@ export function registerSyncTool(
       if (!parseResult.success) return mapZodError(parseResult.error);
       const input = parseResult.data as unknown;
 
-      const idempKey = IdempotencyCache.computeKey(tool.name, input as Record<string, unknown>);
+      const httpCtx = httpRequestContext.getStore();
+      const idempKey = callerScopedKey(
+        IdempotencyCache.computeKey(tool.name, input as Record<string, unknown>),
+        httpCtx,
+      );
       const cached = idempotency.get(tool.name, idempKey);
       if (cached) return cached as ReturnType<typeof buildMcpResult>;
       // ADR-A4-shaped key exposed to tools via ctx.getIdempotencyKey() (Story 4.5) —
       // distinct from idempKey above, which is the internal LRU cache key.
       const idempotencyKeyHeader = buildIdempotencyKeyHeader(pkg, version, tool.name, input);
 
-      // HTTP mode: per-request JWT from Bearer header takes precedence over server auth.
+      // HTTP mode: the caller's credential — its session JWT, or the session opened from its
+      // User Key (#139) — never the server's own (sessionForCall).
       // `operatesOnServerSession` tools get no injected token at all (STR-E18-04, which
       // replaced a hardcoded comparison of tool.name against the session_login literal):
       // re-establishing the session IS their job, so the stale token is meaningless to
       // them — they reach the session through ctx.reauthenticate instead.
-      const httpCtx = httpRequestContext.getStore();
+      const session = sessionForCall(httpCtx, authSession);
       let auth = null;
       if (httpCtx?.jwt) {
         auth = { token: httpCtx.jwt, expiresAt: Number.POSITIVE_INFINITY };
-      } else if (authSession && !tool.operatesOnServerSession) {
+      } else if (session && !tool.operatesOnServerSession) {
         try {
-          const token = await authSession.getToken();
+          const token = await session.getToken();
           auth = { token, expiresAt: Date.now() + 3600_000 };
         } catch (err) {
           return buildToolError({
@@ -413,7 +480,7 @@ export function registerSyncTool(
             remediation:
               err instanceof HumanActionRequiredError
                 ? err.remediation
-                : "Check MCP_AUTH_* credentials in your server config.",
+                : credentialRemediation(httpCtx),
           });
         }
       }
@@ -423,12 +490,13 @@ export function registerSyncTool(
         return missingCredentialsError(tool.name);
       }
 
-      // 401 refresh-retry-once: only for server-managed auth. Excluded for a per-request
-      // Bearer (the token is the caller's, not ours to refresh) and for
+      // 401 refresh-retry-once: only for a session the server can renew — its own, or the one
+      // it opened from the caller's User Key (#139). Excluded for a per-request session JWT
+      // (the token is the caller's, not ours to refresh) and for
       // `operatesOnServerSession` tools (STR-E18-04, was a hardcoded name check) — the
       // generic retry would re-exchange the credential and then re-run a tool whose
       // whole purpose is that exchange.
-      const canRefresh = !httpCtx?.jwt && authSession !== null && !tool.operatesOnServerSession;
+      const canRefresh = !httpCtx?.jwt && session !== null && !tool.operatesOnServerSession;
 
       try {
         const transport = httpCtx ? "http" : "stdio";
@@ -439,7 +507,7 @@ export function registerSyncTool(
               retryAuth,
               mcpServer,
               idempotency,
-              authSession,
+              session,
             );
             return withMetrics(tool.name, () => tool.execute(input, ctx), {
               ...(tool.pollable !== undefined ? { pollable: tool.pollable } : {}),
@@ -447,7 +515,7 @@ export function registerSyncTool(
             });
           },
           auth,
-          { authSession, canRefresh },
+          { authSession: session, canRefresh },
         );
         const mcpResult = buildMcpResult(result, tool.outputSchema !== undefined);
         idempotency.set(tool.name, idempKey, mcpResult, tool.idempotencyWindowSeconds);
@@ -460,6 +528,15 @@ export function registerSyncTool(
             operation: tool.name,
             upstream: err,
             remediation: err.remediation,
+          });
+        }
+        // The re-exchange after an upstream 401 was refused: the key is bad, not the network
+        // (mapUpstreamError would call it transient and invite a retry loop).
+        if (err instanceof CredentialRejectedError) {
+          return buildToolError({
+            operation: tool.name,
+            upstream: err,
+            remediation: credentialRemediation(httpCtx),
           });
         }
         log.error({ tool: tool.name, err }, "Tool execution error");
@@ -507,14 +584,19 @@ export function registerPollableTool(
         // not of the registration path, so it must hold here too even though no pollable
         // tool declares it today.
         const httpCtx = httpRequestContext.getStore();
+        const session = sessionForCall(httpCtx, authSession);
         let auth = null;
         if (httpCtx?.jwt) {
           auth = { token: httpCtx.jwt, expiresAt: Number.POSITIVE_INFINITY };
-        } else if (authSession && !tool.operatesOnServerSession) {
-          const token = await authSession.getToken().catch((err: unknown) => {
+        } else if (session && !tool.operatesOnServerSession) {
+          const token = await session.getToken().catch((err: unknown) => {
             // The agent must learn that a person has to act, not just that auth failed.
             if (err instanceof HumanActionRequiredError) {
               throw new Error(`${err.message} ${err.remediation}`);
+            }
+            // ...and that a refused key will not clear by calling again (same advice as the sync path).
+            if (err instanceof CredentialRejectedError) {
+              throw new Error(`${err.message} ${credentialRemediation(httpCtx)}`);
             }
             throw err;
           });
@@ -535,7 +617,7 @@ export function registerPollableTool(
         // original task, whose result the SDK then serves from the shared taskStore.
         // Note: keyed by (tool, input) only — identity-agnostic, matching the sync
         // path's existing cache semantics.
-        const replayKey = IdempotencyCache.computeKey(tool.name, input);
+        const replayKey = callerScopedKey(IdempotencyCache.computeKey(tool.name, input), httpCtx);
         const replayedTask = idempotency.get(tool.name, replayKey);
         if (replayedTask) {
           log.info(
@@ -547,13 +629,7 @@ export function registerPollableTool(
 
         // ADR-A4-shaped key exposed to tools via ctx.getIdempotencyKey() (Story 4.5).
         const idempotencyKeyHeader = buildIdempotencyKeyHeader(pkg, version, tool.name, input);
-        const ctx = buildToolContext(
-          idempotencyKeyHeader,
-          auth,
-          mcpServer,
-          idempotency,
-          authSession,
-        );
+        const ctx = buildToolContext(idempotencyKeyHeader, auth, mcpServer, idempotency, session);
 
         // sseOnly tools wait for human action (signature, notification read) — use 7-day TTL.
         // Other pollable tools use 24h, and so does an sseOnly tool whose wait is bounded by
@@ -679,9 +755,9 @@ export function registerPollableTool(
             tool,
             input,
             initialAuth: auth,
-            authSession,
-            // Same rule as the sync path: only a session this server owns can be renewed.
-            canRefresh: !httpCtx?.jwt && authSession !== null && !tool.operatesOnServerSession,
+            authSession: session,
+            // Same rule as the sync path: only a session this server can renew.
+            canRefresh: !httpCtx?.jwt && session !== null && !tool.operatesOnServerSession,
             buildContext: (retryAuth) =>
               retryAuth === auth
                 ? ctx
@@ -690,7 +766,7 @@ export function registerPollableTool(
                     retryAuth,
                     mcpServer,
                     idempotency,
-                    authSession,
+                    session,
                   ),
             transport: httpCtx ? "http" : "stdio",
             onAccepted: (confirm) => {
@@ -1064,9 +1140,11 @@ export function buildToolContext(
     elicitInput: async (params) => (await mcpServer.server.elicitInput(params as any)) as any,
     // ctx.reauthenticate (STR-E18-02): the only way a tool can affect the session the
     // server itself uses, now that the in-process token store is gone. Exposed ONLY
-    // when the server owns a session — omitted on a credential-less boot and when a
-    // per-request Bearer is in play, because then the token belongs to the caller and
-    // there is nothing of ours to re-exchange (the condition STR-E18-04 keys on).
+    // when the call runs on a session the server can renew — its own, or the one it
+    // opened from the caller's User Key (#139; callers pass `sessionForCall`) — and
+    // omitted on a credential-less boot and when a per-request session JWT is in play,
+    // because then the token belongs to the caller and there is nothing of ours to
+    // re-exchange (the condition STR-E18-04 keys on).
     //
     // Routed through the shared AuthSession so single-flight, caching and the expiry
     // clamp still apply: `refreshAfter401` is AuthSession's force-a-re-exchange entry
