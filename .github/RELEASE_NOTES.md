@@ -1,22 +1,80 @@
-# GoCertius MCP v2.1.3
+# GoCertius MCP v2.2.0
 
-A release for the n8n connector. **The MCP server is unchanged from 2.1.0**: nothing to do
-for a server deployment — Docker image, npx or any MCP client.
+Dossier certification waits for its result over MCP, and the n8n connector loses a field
+that never worked. **For the MCP server there is nothing to do**: the same 99 tools, the
+same variables, the same Docker image and commands.
+
+## Changed in the MCP server
+
+**Certifying a dossier waits for the result.** `dossier_certify` and
+`dossier_group_certify` used to return as soon as the platform accepted the call, and the
+agent had to poll `dossier_get`. They now wait up to 45 seconds and return CERTIFIED, or
+an error if the dossier went back to DRAFT. When the time runs out, the result says what
+was last seen (CERTIFYING, or UNKNOWN) and the certification carries on. A client that
+supports MCP Tasks gets them as tasks; any other client gets the outcome as the call's
+own answer. After a server error from `dossier_group_certify`'s call, the tool checks
+whether the dossier was created and says so, instead of advising a retry.
+
+**Their descriptions tell a refused call from an outcome that is not known yet**, and say
+what to do in each case.
+
+**The repository's API skill for Claude Code (`gocertius-suite-api`) is 1.2.1**, up from
+1.1.0. It documents the platform's event stream (Server-Sent Events): how to subscribe,
+the events production sends and their payloads. It also says that a signature request
+is finished at COMPLETED, not at FULLY_SIGNED.
 
 ## Changed in the n8n connector
 
-**The connector has its own repository:**
-[g-digital-by-Garrigues/n8n-nodes-gocertius](https://github.com/g-digital-by-Garrigues/n8n-nodes-gocertius).
-The npm package is published from there from this version on. It keeps its name,
-`@g-digital/n8n-nodes-gocertius`, so an installed node updates as usual.
+**The File URL field is gone** from **Evidence → Create** and **Signature → Signature
+Request Add Document**. Its description said the file would be downloaded and uploaded
+for you. That is what the MCP server does, in its own code; the node sent the URL to the
+API, which ignored it. The evidence or the document was registered and never received
+its file, and a signature document left that way stays PENDING and blocks the activation.
+To upload the file, PUT its exact bytes to the presigned URL the operation returns
+(`uploadFileUrl`, or `URL` for a signature document) with an HTTP Request node, with the
+header `x-amz-checksum-sha256` set to the base64 of the file's raw SHA-256 digest.
 
-Nothing changes in what the node does: same operations, same fields, same credential.
-Some texts read better in n8n — the node description, the description of two
-operations, and the documentation links, which now open the connector's own README.
+**Operations are named by their action under their resource.** Under Case File, "Create
+Case File" is now "Create"; the same goes for Chat, Dossier, Dossier Evidence and Evidence, and "Login Session" is now
+"Login". The actions list you see when adding a node keeps the full name ("Create case
+file"), and saved workflows are not affected.
+
+**Certify and Certify Dossier Group return at once, as before.** Only the MCP server
+waits for the certificate. Their descriptions now say how to read the result: get the
+dossier until its status is CERTIFIED (DRAFT means the certification failed).
+
+**No description sends you to something the connector does not have.** Several texts
+recommended a tool of the MCP server that is not an operation of the node; they now say
+what to do in n8n.
+
+**The icon follows n8n's light and dark themes.**
 
 ## Upgrading the n8n connector
 
 <!-- N8N_UPGRADE -->
+### From 2.1.3
+
+**Your credential does not change, and your workflows keep working.** One thing to check:
+
+**The File URL field is gone** from **Evidence → Create** and **Signature → Signature
+Request Add Document**. It never uploaded anything: the API ignored it, so the evidence
+or the document was registered without its file, and a signature document left that way
+stays PENDING and blocks the activation. If one of your workflows filled it in, the step
+still runs and the value is no longer sent. Add an HTTP Request node after it that PUTs
+the file's exact bytes to the URL the operation returns (`uploadFileUrl`, or `URL` for a
+signature document), with the header `x-amz-checksum-sha256` set to the base64 of the
+file's raw SHA-256 digest.
+
+**Operations are named by their action under their resource**: under Case File, "Create
+Case File" is now "Create", and the same for Chat, Dossier, Dossier Evidence and Evidence; "Login Session" is now "Login".
+Nothing to change in your workflows.
+
+**Certify and Certify Dossier Group return as soon as the platform accepts the call**, as
+before: to know the result, get the dossier until its status is CERTIFIED (DRAFT means
+the certification failed).
+
+Some descriptions were reworded, and the icon follows the light and dark themes.
+
 ### From 2.1.2
 
 **Nothing to do.** Same operations, same fields, same credential. A few descriptions

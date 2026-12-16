@@ -1,4 +1,4 @@
-// GoCertius node for n8n — @g-digital/n8n-nodes-gocertius 2.1.3. Generated file: do not edit by hand.
+// GoCertius node for n8n — @g-digital/n8n-nodes-gocertius 2.2.0. Generated file: do not edit by hand.
 // The node calls the GoCertius REST API directly — via fetch() for session/token
 // auth, and via n8n's httpRequestWithAuthentication for the OAuth2 service-account style.
 // Operations: evidence_create, evidence_list, evidence_seal, evidence_get, evidence_group_create, evidence_group_list, evidence_group_get, evidence_group_update, evidence_group_delete, evidence_download_url, evidence_update, evidence_delete, dossier_create, dossier_update, dossier_certify, dossier_list, dossier_list_by_user, dossier_get, dossier_template_list, dossier_preview, dossier_document_url, dossier_package_url, dossier_visibility, dossier_delete, dossier_group_certify, dossier_evidence_link, dossier_evidence_list_to_link, dossier_evidence_list, dossier_evidence_list_by_dossier, dossier_evidence_get, dossier_evidence_delete, notification_document_add, notification_request_create, notification_request_send, notification_request_status, notification_receiver_add, notification_certificate_get, notification_request_list, notification_request_update, notification_request_delete, notification_request_duplicate, notification_request_case_file_move, notification_receiver_list, notification_receiver_update, notification_receiver_delete, notification_receiver_add_bulk, notification_receiver_invalid_purge, notification_document_list, notification_document_delete, notification_document_download_url, notification_certificate_list, notification_certificate_document_url, notification_certificate_package_url, case_file_create, case_file_list, case_file_get, case_file_update, chat_create, chat_get, chat_invitation_url, chat_certificate_create, chat_certificate_get, chat_list, chat_message_list, chat_participant_list, session_login, profile_get, signature_group_create, signature_group_list, signature_request_create, signature_request_get, signature_request_cancel, signature_request_add_document, signature_document_list, signature_document_signatory_list, signature_document_observer_list, signature_signatory_progress_list, signature_participant_create, signature_participant_add_bulk, signature_participant_list, signature_participant_update, signature_participant_delete, signature_participant_invalid_purge, assign_validator_to_signatory, signature_validator_list, signature_validator_unassign, activate_signature_request, signature_coordinate_set, signature_certificate_get, signature_request_list, signature_document_signed_url, signature_certificate_package_url, signature_request_resend, signature_request_close
@@ -27,7 +27,7 @@ export class Gocertius implements INodeType {
     group: ['transform'],
     version: [1, 2],
     defaultVersion: 2,
-    icon: 'file:icon.svg',
+    icon: { light: 'file:icon.svg', dark: 'file:icon.dark.svg' },
     usableAsTool: true,
     description: "GoCertius: evidence, simple and two-factor advanced e-signature, dossiers, notifications, chats.",
     subtitle: '={{$parameter["operation"]}}',
@@ -61,33 +61,33 @@ export class Gocertius implements INodeType {
         displayOptions: { show: { '@version': [1], resource: ['caseFile'] } },
         options: [
           {
-            name: "Create Case File",
+            name: "Create",
             value: 'case_file_create',
             description: "Creates a case file, the top-level container for evidence, signatures, notifications, dossiers and chats. Generate a UUID v4 for `ID`: the API returns no body, so that `ID` IS the caseFileId later calls need. For `useCaseId` use the General use case `063a016a-1d62-4b7b-a24f-7cf4d1d289bf` unless a specific one is required; it must be enabled for your company.",
             action: 'Create case file',
           },
           {
-            name: "Delete Case File",
+            name: "Delete",
             value: 'case_file_delete',
             description: "Deletes a case file and everything filed inside it — evidence groups, dossiers, notifications and their certificates. Irreversible, with no confirmation step and no recycle bin. Requires: caseFileId. Returns no body (HTTP 204); confirm with case_file_list. Do not call it to 'clean up' unless the user asked for that case file to be destroyed.",
             action: 'Delete case file',
           },
           {
-            name: "Get Case File",
+            name: "Get",
             value: 'case_file_get',
             description: "Retrieves details of a specific case file. Requires: caseFileId. Use to verify a case file exists before creating evidence groups, dossiers, or notifications.",
             action: 'Get case file',
           },
           {
-            name: "List Case File",
+            name: "List",
             value: 'case_file_list',
-            description: "Lists all case files in your GoCertius account. Pass userId (from session_login or session_info) to scope results to your account. Returns paginated list with IDs, names, and status.",
+            description: "Lists all case files in your GoCertius account. Pass userId (from session_login or profile_get) to scope results to your account. Returns paginated list with IDs, names, and status.",
             action: 'List case file',
           },
           {
-            name: "Update Case File",
+            name: "Update",
             value: 'case_file_update',
-            description: "Renames a case file or changes its reference, description or status (OPEN or CLOSED). Every field is optional: send only what changes. A CLOSED case file refuses new evidence groups and evidences (evidence_group_create, evidence_create, evidence_upload) until it is set back to OPEN. Needs the editor role or higher on the case file; the user's personal case file cannot be updated (403). Requires: case_file_create → caseFileId. Returns no body; confirm with case_file_get.",
+            description: "Renames a case file or changes its reference, description or status (OPEN or CLOSED). Every field is optional: send only what changes. A CLOSED case file refuses new evidence groups and evidences (evidence_group_create, evidence_create) until it is set back to OPEN. Needs the editor role or higher on the case file; the user's personal case file cannot be updated (403). Requires: case_file_create → caseFileId. Returns no body; confirm with case_file_get.",
             action: 'Update case file',
           },
         ],
@@ -101,27 +101,27 @@ export class Gocertius implements INodeType {
         displayOptions: { show: { '@version': [2], resource: ['caseFile'] } },
         options: [
           {
-            name: "Create Case File",
+            name: "Create",
             value: 'case_file_create',
             description: "Creates a case file, the top-level container for evidence, signatures, notifications, dossiers and chats. Generate a UUID v4 for `ID`: the API returns no body, so that `ID` IS the caseFileId later calls need. For `useCaseId` use the General use case `063a016a-1d62-4b7b-a24f-7cf4d1d289bf` unless a specific one is required; it must be enabled for your company.",
             action: 'Create case file',
           },
           {
-            name: "Get Case File",
+            name: "Get",
             value: 'case_file_get',
             description: "Retrieves details of a specific case file. Requires: caseFileId. Use to verify a case file exists before creating evidence groups, dossiers, or notifications.",
             action: 'Get case file',
           },
           {
-            name: "List Case File",
+            name: "List",
             value: 'case_file_list',
-            description: "Lists all case files in your GoCertius account. Pass userId (from session_login or session_info) to scope results to your account. Returns paginated list with IDs, names, and status.",
+            description: "Lists all case files in your GoCertius account. Pass userId (from session_login or profile_get) to scope results to your account. Returns paginated list with IDs, names, and status.",
             action: 'List case file',
           },
           {
-            name: "Update Case File",
+            name: "Update",
             value: 'case_file_update',
-            description: "Renames a case file or changes its reference, description or status (OPEN or CLOSED). Every field is optional: send only what changes. A CLOSED case file refuses new evidence groups and evidences (evidence_group_create, evidence_create, evidence_upload) until it is set back to OPEN. Needs the editor role or higher on the case file; the user's personal case file cannot be updated (403). Requires: case_file_create → caseFileId. Returns no body; confirm with case_file_get.",
+            description: "Renames a case file or changes its reference, description or status (OPEN or CLOSED). Every field is optional: send only what changes. A CLOSED case file refuses new evidence groups and evidences (evidence_group_create, evidence_create) until it is set back to OPEN. Needs the editor role or higher on the case file; the user's personal case file cannot be updated (403). Requires: case_file_create → caseFileId. Returns no body; confirm with case_file_get.",
             action: 'Update case file',
           },
         ],
@@ -141,9 +141,9 @@ export class Gocertius implements INodeType {
             action: 'Chat invitation url',
           },
           {
-            name: "Create Chat",
+            name: "Create",
             value: 'chat_create',
-            description: "Creates a certified chat channel (Telegram). IMPORTANT: Chats can only be created in the user's personal case file (created automatically when the GoCertius account was opened). Do not use a manually created case file — its ID is defaultCaseFileId in session_info. Generate a UUID v4 for `ID`. Set service to Telegram. Returns immediately and the chat may start in status `creating`; call chat_get and wait until it is registered/active before requesting the invitation URL or certificates.",
+            description: "Creates a certified chat channel (Telegram). IMPORTANT: Chats can only be created in the user's personal case file (created automatically when the GoCertius account was opened). Do not use a manually created case file — its ID is defaultCaseFileId in profile_get. Generate a UUID v4 for `ID`. Set service to Telegram. Returns immediately and the chat may start in status `creating`; call chat_get and wait until it is registered/active before requesting the invitation URL or certificates.",
             action: 'Create chat',
           },
           {
@@ -153,7 +153,7 @@ export class Gocertius implements INodeType {
             action: 'Create chat certificate',
           },
           {
-            name: "Get Chat",
+            name: "Get",
             value: 'chat_get',
             description: "Retrieves details of a certified chat. Requires: personal caseFileId and chat_create → chatId. Returns status, participants, and registeredAt timestamp. After chat_create, poll chat_get until status is active/registered and registeredAt is present; createdAt is not enough for certificate creation.",
             action: 'Get chat',
@@ -165,7 +165,7 @@ export class Gocertius implements INodeType {
             action: 'Get chat certificate',
           },
           {
-            name: "List Chat",
+            name: "List",
             value: 'chat_list',
             description: "Lists the certified chats of one case file. Requires: case_file_create → caseFileId (chats live in the user's personal case file). Optional filters: filter.search (free text), filter.service (Telegram), filter.status, filter.createdFrom and filter.createdUntil (creation-date range, ISO 8601), filter.ID (one chat's ID). Status: creating — just created, waiting for the messaging platform to confirm it; until then its messages, participants, invitation URL and certificates answer 404; active — confirmed and usable; inactive — defined by the API but not set by the current platform version. order.title or order.createdAt sorts ASC or DESC; page.number (from 1) and page.size (up to 100, default 20) paginate. Returns { data, meta }; use an item's ID as chatId in chat_get, chat_message_list and chat_certificate_create.",
             action: 'List chat',
@@ -193,25 +193,25 @@ export class Gocertius implements INodeType {
         displayOptions: { show: { resource: ['dossier'] } },
         options: [
           {
-            name: "Certify Dossier",
+            name: "Certify",
             value: 'dossier_certify',
-            description: "Certifies a DRAFT dossier, generating its certificate (403 if not DRAFT; also 403 if you are not the dossier's owner or lack the editor role on the case file). Requires: dossierId, caseFileId, and at least one evidence linked with dossier_evidence_link, all COMPLETED and no more than the platform's maximum, else 409. ASYNC: DRAFT → CERTIFYING → CERTIFIED, or back to DRAFT if certification fails (then call it again); poll dossier_get until CERTIFIED, then download with dossier_document_url. For one evidence group, dossier_group_certify creates and certifies in one call.",
+            description: "Certifies a DRAFT dossier, generating its certificate (403 if not DRAFT; also 403 if you are not the dossier's owner or lack the editor role on the case file). Requires: dossierId, caseFileId, and at least one evidence linked with dossier_evidence_link, all COMPLETED and no more than the platform's maximum, else 409. The dossier goes DRAFT → CERTIFYING → CERTIFIED within seconds, or back to DRAFT if certification fails. Read the result: status CERTIFIED means it is done, so download with dossier_document_url; an error saying the dossier is back in DRAFT means certification failed, and the call can be repeated; any other error means the call was refused: fix the cause before calling it again; any other answer means the outcome is not known yet, so poll dossier_get until CERTIFIED (DRAFT there means it failed) and do not certify again meanwhile. For one evidence group, dossier_group_certify creates and certifies in one call.",
             action: 'Certify dossier',
           },
           {
             name: "Certify Dossier Group",
             value: 'dossier_group_certify',
-            description: "Creates AND certifies a dossier from ONE evidence group in one call (express path). Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId. Generate a UUID v4 for `ID`: the API returns no body, so that `ID` IS the dossierId. Without evidenceIds it certifies the group's relevant evidences: evidences are created relevant, so all of them unless evidence_update set relevant=false. Only COMPLETED evidences are certified: any other (still processing, or an ID not in the group) is left out without an error, and it answers 409 only if none remains, so wait until every evidence is COMPLETED. The API does not require the group to be sealed, but sealing it first (evidence_seal) is advised. The dossier is then CERTIFYING: poll dossier_get until CERTIFIED. On GoCertius the evidence files are not embedded in the certificate. For several groups use dossier_create, dossier_evidence_link and dossier_certify.",
+            description: "Creates AND certifies a dossier from ONE evidence group in one call (express path). Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId. Generate a UUID v4 for `ID`: the API returns no body, so that `ID` IS the dossierId. Without evidenceIds it certifies the group's relevant evidences: evidences are created relevant, so all of them unless evidence_update set relevant=false. Only COMPLETED evidences are certified: any other (still processing, or an ID not in the group) is left out without an error, and it answers 409 only if none remains, so call it once every evidence is COMPLETED. The API does not require the group to be sealed, but sealing it first (evidence_seal) is advised. On GoCertius the evidence files are not embedded in the certificate. The dossier goes CERTIFYING → CERTIFIED within seconds, or to DRAFT if certification fails. Read the result: status CERTIFIED means it is done, so download with dossier_document_url; an error saying the dossier is back in DRAFT means certification failed: certify it again with dossier_certify, with that ID as dossierId; any other error means the call was refused and, unless the error says a dossier with that ID exists, nothing was created: fix the cause and call it again with the same ID; any other answer means the outcome is not known yet, so poll dossier_get until CERTIFIED (DRAFT there means it failed) and do not call this tool again meanwhile. For several groups use dossier_create, dossier_evidence_link and dossier_certify.",
             action: 'Certify dossier group',
           },
           {
-            name: "Create Dossier",
+            name: "Create",
             value: 'dossier_create',
             description: "Creates a DRAFT dossier, whose certificate (a PDF) covers the evidences you link to it. Requires: case_file_create → caseFileId. Generate a UUID v4 for `ID`: the API returns no body, so that `ID` IS the dossierId. Then link evidence with dossier_evidence_link (every linked evidence must be COMPLETED; the API does not require its group to be sealed, but sealing it first (evidence_seal) is advised) and certify with dossier_certify. For one evidence group, dossier_group_certify does all three in one call.",
             action: 'Create dossier',
           },
           {
-            name: "Delete Dossier",
+            name: "Delete",
             value: 'dossier_delete',
             description: "Deletes a dossier. Available in DRAFT status (to discard before certification) or in CERTIFIED status (to permanently remove the certified dossier). Irreversible. Requires: caseFileId and dossierId.",
             action: 'Delete dossier',
@@ -225,7 +225,7 @@ export class Gocertius implements INodeType {
           {
             name: "Dossier List By User",
             value: 'dossier_list_by_user',
-            description: "Lists every dossier belonging to a user, across all of their case files. Requires: userId (from session_login or session_info). Use this when you do not know which case file a dossier is in; use dossier_list when you already have a caseFileId. Supports filter, order and page. Returns { data, meta.totalElements }.",
+            description: "Lists every dossier belonging to a user, across all of their case files. Requires: userId (from session_login or profile_get). Use this when you do not know which case file a dossier is in; use dossier_list when you already have a caseFileId. Supports filter, order and page. Returns { data, meta.totalElements }.",
             action: 'Dossier list by user',
           },
           {
@@ -241,13 +241,13 @@ export class Gocertius implements INodeType {
             action: 'Dossier visibility',
           },
           {
-            name: "Get Dossier",
+            name: "Get",
             value: 'dossier_get',
             description: "Retrieves the full details of a specific dossier including status, linked evidence, and download URLs. Use to check current state or get certificate download URLs after CERTIFIED. Requires: caseFileId and dossierId.",
             action: 'Get dossier',
           },
           {
-            name: "List Dossier",
+            name: "List",
             value: 'dossier_list',
             description: "Lists all dossiers in a case file with their status and metadata. Use to find an existing dossierId or monitor certification progress. Requires: caseFileId. Returns paginated list with IDs, names, status, and creation dates.",
             action: 'List dossier',
@@ -259,13 +259,13 @@ export class Gocertius implements INodeType {
             action: 'List dossier template',
           },
           {
-            name: "Preview Dossier",
+            name: "Preview",
             value: 'dossier_preview',
             description: "Returns an HTML preview URL of a dossier before certification. Requires: caseFileId and dossierId.",
             action: 'Preview dossier',
           },
           {
-            name: "Update Dossier",
+            name: "Update",
             value: 'dossier_update',
             description: "Updates the metadata of an existing dossier (name, template fields, expiry). Requires: dossier_create → dossierId, caseFileId. Only available while dossier is in DRAFT status.",
             action: 'Update dossier',
@@ -281,7 +281,7 @@ export class Gocertius implements INodeType {
         displayOptions: { show: { resource: ['dossierEvidence'] } },
         options: [
           {
-            name: "Delete Dossier Evidence",
+            name: "Delete",
             value: 'dossier_evidence_delete',
             description: "Removes an evidence item from a dossier. Only available while dossier is in DRAFT status. Requires: caseFileId, dossierId, evidenceId.",
             action: 'Delete dossier evidence',
@@ -299,19 +299,19 @@ export class Gocertius implements INodeType {
             action: 'Dossier evidence list to link',
           },
           {
-            name: "Get Dossier Evidence",
+            name: "Get",
             value: 'dossier_evidence_get',
             description: "Retrieves details of a specific evidence item linked to a dossier. Requires: caseFileId, dossierId, evidenceId.",
             action: 'Get dossier evidence',
           },
           {
-            name: "Link Dossier Evidence",
+            name: "Link",
             value: 'dossier_evidence_link',
             description: "Links evidence to a DRAFT dossier. Requires: dossier_create → dossierId, caseFileId. caseFileToLinkId is the case file holding the evidence (often caseFileId); call once per such case file. Every ID in `IDs` must be evidence of that case file (else 403; also 403 if you are not the dossier's owner or lack the editor role on the case file); already-linked IDs are skipped. Certifying needs every linked evidence COMPLETED: dossier_evidence_list_to_link lists those. The API does not require the evidence group to be sealed, but sealing it first (evidence_seal) is advised. Then call dossier_certify. For one evidence group, dossier_group_certify creates and certifies in one call.",
             action: 'Link dossier evidence',
           },
           {
-            name: "List Dossier Evidence",
+            name: "List",
             value: 'dossier_evidence_list',
             description: "Lists the evidence items linked to ONE evidence group of a dossier. Requires: caseFileId, dossierId AND dossierEvidenceGroupId — all three are mandatory. For every evidence item in the dossier regardless of group, use dossier_evidence_list_by_dossier instead. Supports filter, order and page.",
             action: 'List dossier evidence',
@@ -327,9 +327,9 @@ export class Gocertius implements INodeType {
         displayOptions: { show: { resource: ['evidence'] } },
         options: [
           {
-            name: "Create Evidence",
+            name: "Create",
             value: 'evidence_create',
-            description: "Registers a NEW evidence record in an evidence group. Requires: evidence_group_create → evidenceGroupId, case_file_create → caseFileId. Generate a UUID v4 for `ID`; compute the file's SHA-256 hex hash BEFORE calling. INTERNAL (default custodyType): the response returns uploadFileUrl, a presigned S3 URL that expires. PUT the exact bytes to it with header x-amz-checksum-sha256 set to the raw SHA-256 digest in base64 (not the hex), verify with evidence_get/evidence_list, and ONLY THEN call evidence_seal. Or pass `fileUrl` (public HTTPS, no redirects, max 1 GiB) and this tool downloads and uploads the file for you. EXTERNAL registers the hash only; use it only on purpose. WARNING: {code:'EvidenceCreateError'} can come back even when the evidence WAS persisted: check evidence_list before retrying, and never reuse an ID whose outcome is unknown.",
+            description: "Registers a NEW evidence record in an evidence group. Requires: evidence_group_create → evidenceGroupId, case_file_create → caseFileId. Generate a UUID v4 for `ID`; compute the file's SHA-256 hex hash BEFORE calling. INTERNAL (default custodyType): the response returns uploadFileUrl, a presigned S3 URL that expires. PUT the exact bytes to it with header x-amz-checksum-sha256 set to the raw SHA-256 digest in base64 (not the hex), verify with evidence_get/evidence_list, and ONLY THEN call evidence_seal. EXTERNAL registers the hash only; use it only on purpose. WARNING: {code:'EvidenceCreateError'} can come back even when the evidence WAS persisted: check evidence_list before retrying, and never reuse an ID whose outcome is unknown.",
             action: 'Create evidence',
           },
           {
@@ -339,7 +339,7 @@ export class Gocertius implements INodeType {
             action: 'Create evidence group',
           },
           {
-            name: "Delete Evidence",
+            name: "Delete",
             value: 'evidence_delete',
             description: "Deletes one evidence (a logical delete). Irreversible from this connector. The platform allows it only when the evidence is COMPLETED, is still waiting for its file (INTERNAL custody, bytes not uploaded yet), or a required timestamp ended in ERROR; it refuses while the evidence is being processed and when it is under, or entering, qualified archiving. Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId, and evidence_create → evidenceId passed as ID. Returns no body.",
             action: 'Delete evidence',
@@ -357,7 +357,7 @@ export class Gocertius implements INodeType {
             action: 'Evidence download url',
           },
           {
-            name: "Get Evidence",
+            name: "Get",
             value: 'evidence_get',
             description: "Retrieves a specific evidence record. Requires: evidence_create → evidenceId, evidence_group_create → evidenceGroupId, case_file_create → caseFileId. Returns status (COMPLETED, IN_PROCESS or ERROR), hash, and tspTimestamp when certified.",
             action: 'Get evidence',
@@ -369,7 +369,7 @@ export class Gocertius implements INodeType {
             action: 'Get evidence group',
           },
           {
-            name: "List Evidence",
+            name: "List",
             value: 'evidence_list',
             description: "Lists all evidence records in a specific evidence group. Use to review uploaded documents before sealing the group, or to find a specific evidenceId. Requires: caseFileId and evidenceGroupId. Returns paginated list with IDs, titles, status, and timestamps.",
             action: 'List evidence',
@@ -381,13 +381,13 @@ export class Gocertius implements INodeType {
             action: 'List evidence group',
           },
           {
-            name: "Seal Evidence",
+            name: "Seal",
             value: 'evidence_seal',
             description: "Seals (closes) an evidence group. Requires: caseFileId, evidenceGroupId, and every INTERNAL evidence in the group already uploaded and verified (evidence_get/evidence_list). Set evidencesCount to the number of evidences in the group. ASYNC: the group goes OPEN → CLOSING → CLOSED; poll evidence_group_list until CLOSED, then use dossier_group_certify or dossier_evidence_link.",
             action: 'Seal evidence',
           },
           {
-            name: "Update Evidence",
+            name: "Update",
             value: 'evidence_update',
             description: "Changes the title of one evidence, or its relevant flag. Evidences are created relevant (true); set relevant=false to leave one out of dossier_group_certify called without evidenceIds, which certifies only the group's relevant evidences. Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId, and evidence_create → evidenceId passed as ID; title and relevant are both optional. Returns no body; confirm with evidence_get, which shows relevant.",
             action: 'Update evidence',
@@ -471,7 +471,7 @@ export class Gocertius implements INodeType {
           {
             name: "List Notification Request",
             value: 'notification_request_list',
-            description: "Lists the certified notifications visible to a user. Requires userId (from session_login, session_info or profile_get) — this listing is user-scoped, not case-file-scoped, so it spans every case file unless you filter. Use this to recover a notificationRequestId you no longer have; it is the only way to find one. Returns per notification: ID, code, subject, status, type, sentAt, receiverStats and the owning caseFile. Filter by `status` or `statuses` (CREATING, DRAFT, IN_PROCESS, SENT, PARTIALLY_READ, FULLY_READ, PARTIALLY_ANSWERED, FULLY_ANSWERED), by `caseFileIds`, by `search` over the subject, or by `receiversSearch` to find the notification sent to a given recipient. Paginated.",
+            description: "Lists the certified notifications visible to a user. Requires userId (from session_login or profile_get) — this listing is user-scoped, not case-file-scoped, so it spans every case file unless you filter. Use this to recover a notificationRequestId you no longer have; it is the only way to find one. Returns per notification: ID, code, subject, status, type, sentAt, receiverStats and the owning caseFile. Filter by `status` or `statuses` (CREATING, DRAFT, IN_PROCESS, SENT, PARTIALLY_READ, FULLY_READ, PARTIALLY_ANSWERED, FULLY_ANSWERED), by `caseFileIds`, by `search` over the subject, or by `receiversSearch` to find the notification sent to a given recipient. Paginated.",
             action: 'List notification request',
           },
           {
@@ -553,13 +553,13 @@ export class Gocertius implements INodeType {
           {
             name: "Get Profile",
             value: 'profile_get',
-            description: "Returns the authenticated user's own profile. It identifies the caller from the session token alone — no email or any other input needed — so it works on every deployment, including a per-request Bearer one. Its `ID` field IS your userId (UUID): the value required by case_file_list and every /users/{userId}/... operation. Prefer this over session_info when you need the userId: it is the canonical source. Also returns companyId (needed to subscribe to the notifications SSE stream) and defaultCaseFileId (the personal case file — the one chats must use). Also returns `permit`, a set of booleans — { evidences, idVerifications, notifications, chats, signatures } — that says which tool families this account may use at all: a false entry means every tool in that family returns 403 regardless of inputs, and no retry or different argument will help. Read it before calling into a family for the first time. Note that a family with no tools in this server will read false and that is expected, not a misconfiguration. No parameters.",
+            description: "Returns the authenticated user's own profile. It identifies the caller from the session token alone — no email or any other input needed — so it works on every deployment, including a per-request Bearer one. Its `ID` field IS your userId (UUID): the value required by case_file_list and every /users/{userId}/... operation. Also returns companyId (needed to subscribe to the notifications SSE stream) and defaultCaseFileId (the personal case file — the one chats must use). Also returns `permit`, a set of booleans — { evidences, idVerifications, notifications, chats, signatures } — that says which tool families this account may use at all: a false entry means every tool in that family returns 403 regardless of inputs, and no retry or different argument will help. Read it before calling into a family for the first time. Note that a family with no tools in this server will read false and that is expected, not a misconfiguration. No parameters.",
             action: 'Get profile',
           },
           {
-            name: "Login Session",
+            name: "Login",
             value: 'session_login',
-            description: 'Not needed in n8n: the node signs in on its own with the credential\'s User Key every time it runs',
+            description: "Signs in with the credential's User Key and returns your user ID and when the session expires. Every operation already signs in on its own: use this one only to read those two values.",
             action: 'Login session',
           },
         ],
@@ -575,7 +575,7 @@ export class Gocertius implements INodeType {
           {
             name: "Activate Signature Request",
             value: 'activate_signature_request',
-            description: "Sends a DRAFT signature request to its signers (DRAFT → ACTIVE): every signatory receives the invitation. IRREVERSIBLE — confirm with your user first; no documents or participants can be added afterwards. The platform checks: at least one SIGNATORY; every document READY_TO_SIGN (signature_document_list — a document still PENDING or in ERROR makes activation fail with an opaque 504); every PDF, and every .docx sent with convertToPdf, has a position for every signatory linked to it, whatever the signature type (else 409 SignatoriesWithoutCoordinates; signature_document_list's signatoryCoordinatesStats.missing shows it); no participant marked invalid (409 InvalidParticipants). INTERPOSITION may also send the link by WhatsApp/SMS; ADVANCED sends a one-time code to each signatory's mobile. Follow it with signature_signatory_progress_list or signature_document_signatory_list; once the request is COMPLETED, get each document's certificate with signature_certificate_get. Requires: signature_request_create → requestId, case_file_create → caseFileId. To create and send in one call, use signature_request_full.",
+            description: "Sends a DRAFT signature request to its signers (DRAFT → ACTIVE): every signatory receives the invitation. IRREVERSIBLE — confirm with your user first; no documents or participants can be added afterwards. The platform checks: at least one SIGNATORY; every document READY_TO_SIGN (signature_document_list — a document still PENDING or in ERROR makes activation fail with an opaque 504); every PDF, and every .docx sent with convertToPdf, has a position for every signatory linked to it, whatever the signature type (else 409 SignatoriesWithoutCoordinates; signature_document_list's signatoryCoordinatesStats.missing shows it); no participant marked invalid (409 InvalidParticipants). INTERPOSITION may also send the link by WhatsApp/SMS; ADVANCED sends a one-time code to each signatory's mobile. Follow it with signature_signatory_progress_list or signature_document_signatory_list; once the request is COMPLETED, get each document's certificate with signature_certificate_get. Requires: signature_request_create → requestId, case_file_create → caseFileId.",
             action: 'Activate signature request',
           },
           {
@@ -605,7 +605,7 @@ export class Gocertius implements INodeType {
           {
             name: "Create Signature Request",
             value: 'signature_request_create',
-            description: "Creates a signature request in DRAFT status, step by step; signature_request_full does the whole flow (documents, signatories, positions, sending) in one call. Requires: case_file_create → caseFileId. YOU generate `ID` (UUID v4): the call returns HTTP 201 with NO body, so that ID is the requestId. name: up to 64 characters. deadline: ISO 8601 date-time, in the future and at most 31 days ahead. signatureType: INTERPOSITION (simple signature through a link), ADVANCED (the signer confirms with a one-time code sent to their mobile, so each signatory needs a phone) or WITH_CERTIFICATE (the signer's own digital certificate). sequence: PARALLEL (everyone signs at once) or CONFIGURABLE (signing rounds; see signature_group_list), only if your company's plan allows it (else 409 SignatureSequenceNotAllowed). closeCondition: ALL_REQUIRED (completes when everyone has signed) or PARTIAL_ALLOWED (completes once nothing is pending; a rejection does not block the others). dashboardUrl: ANONYMIZED (the default) or NONE, whether signers get a link to the co-signer dashboard. Then add documents with signature_request_add_document and participants with signature_participant_create, and send it with activate_signature_request.",
+            description: "Creates a signature request in DRAFT status. Requires: case_file_create → caseFileId. YOU generate `ID` (UUID v4): the call returns HTTP 201 with NO body, so that ID is the requestId. name: up to 64 characters. deadline: ISO 8601 date-time, in the future and at most 31 days ahead. signatureType: INTERPOSITION (simple signature through a link), ADVANCED (the signer confirms with a one-time code sent to their mobile, so each signatory needs a phone) or WITH_CERTIFICATE (the signer's own digital certificate). sequence: PARALLEL (everyone signs at once) or CONFIGURABLE (signing rounds; see signature_group_list), only if your company's plan allows it (else 409 SignatureSequenceNotAllowed). closeCondition: ALL_REQUIRED (completes when everyone has signed) or PARTIAL_ALLOWED (completes once nothing is pending; a rejection does not block the others). dashboardUrl: ANONYMIZED (the default) or NONE, whether signers get a link to the co-signer dashboard. Then add documents with signature_request_add_document and participants with signature_participant_create, and send it with activate_signature_request.",
             action: 'Create signature request',
           },
           {
@@ -707,7 +707,7 @@ export class Gocertius implements INodeType {
           {
             name: "Signature Request Add Document",
             value: 'signature_request_add_document',
-            description: 'Adds a document to a DRAFT signature request. Requires: signature_request_create → requestId, case_file_create → caseFileId. Give the document a new UUID as `ID` (it is the documentId for coordinates and certificates) and the SHA-256 hex `hash` of its exact bytes. Without `fileUrl` it returns `URL`, a presigned upload URL: PUT the exact bytes there with header x-amz-checksum-sha256 = base64 of the same SHA-256. With `fileUrl` (HTTPS) the tool downloads the file itself (size and private-network guards), refuses before registering anything if it does not match `hash` (telling you the right one), and uploads it. Processing is asynchronous: poll signature_document_list until the document is READY_TO_SIGN (ERROR: the bytes or the registration failed). A registered document that never receives its bytes stays PENDING and blocks activation. convertToPdf only for a file name ending in .docx. Not after activate_signature_request. For CONFIGURABLE sequence: `groupId` must reference a Document type group (not Signatory or DocumentSignatory) — a wrong group type returns \'Signature group not found\'. To create, fill and send a request in one call, use signature_request_full.',
+            description: 'Adds a document to a DRAFT signature request. Requires: signature_request_create → requestId, case_file_create → caseFileId. Give the document a new UUID as `ID` (it is the documentId for coordinates and certificates) and the SHA-256 hex `hash` of its exact bytes. It returns `URL`, a presigned upload URL: PUT the exact bytes there with header x-amz-checksum-sha256 = base64 of the same SHA-256. Processing is asynchronous: poll signature_document_list until the document is READY_TO_SIGN (ERROR: the bytes or the registration failed). A registered document that never receives its bytes stays PENDING and blocks activation. convertToPdf only for a file name ending in .docx. Not after activate_signature_request. For CONFIGURABLE sequence: `groupId` must reference a Document type group (not Signatory or DocumentSignatory) — a wrong group type returns \'Signature group not found\'.',
             action: 'Signature request add document',
           },
           {
@@ -801,14 +801,6 @@ export class Gocertius implements INodeType {
         default: "INTERNAL",
         description: "Who holds the file. INTERNAL = the platform stores and custodies it. EXTERNAL = it lives outside; only its hash is attested.",
         required: true,
-        displayOptions: { show: { operation: ['evidence_create'] } },
-      },
-      {
-        displayName: "File URL",
-        name: 'fileUrl',
-        type: 'string',
-        default: "",
-        description: "Optional public HTTPS URL to download and auto-upload to the returned uploadFileUrl (custodyType INTERNAL only). Omit this when you want the manual presigned-URL flow.",
         displayOptions: { show: { operation: ['evidence_create'] } },
       },
       {
@@ -2714,7 +2706,7 @@ export class Gocertius implements INodeType {
           { name: "Open", value: "OPEN" },
         ],
         default: "OPEN",
-        description: "OPEN or CLOSED. OPEN is the state every case file is created in; it accepts new evidence groups and evidences. CLOSED: creating evidence groups and evidences (evidence_group_create, evidence_create, evidence_upload) is refused while the case file stays closed.",
+        description: "OPEN or CLOSED. OPEN is the state every case file is created in; it accepts new evidence groups and evidences. CLOSED: creating evidence groups and evidences (evidence_group_create, evidence_create) is refused while the case file stays closed.",
         displayOptions: { show: { operation: ['case_file_update'] } },
       },
       {
@@ -3305,14 +3297,6 @@ export class Gocertius implements INodeType {
         type: 'boolean',
         default: false,
         description: "Whether to convert non-PDF to PDF before processing",
-        displayOptions: { show: { operation: ['signature_request_add_document'] } },
-      },
-      {
-        displayName: "File URL",
-        name: 'fileUrl',
-        type: 'string',
-        default: "",
-        description: "Optional public URL to download and auto-upload the PDF to S3. Eliminates the manual PUT step.",
         displayOptions: { show: { operation: ['signature_request_add_document'] } },
       },
       {
@@ -4258,6 +4242,53 @@ export class Gocertius implements INodeType {
             { itemIndex: i },
           );
         }
+        if (meta.signIn) {
+          // This operation's endpoint is the one the node signs in at. Sent as the
+          // REST call below it would carry no key — the operation takes no
+          // parameters — and the API answers 401. The sign-in it names has already
+          // happened: the Bearer was obtained there, with the credential's User Key,
+          // when this run started. So it answers with that session: who signed in and
+          // until when. Never the token.
+          //
+          // Looking up the user never throws: it must not fail a sign-in that
+          // succeeded, so what went wrong is reported next to the session instead.
+          const readUser = async (): Promise<{ status: number; id?: string; error?: string }> => {
+            try {
+              const res = await fetch(`${baseUrl}/profile`, {
+                headers: { Authorization: `Bearer ${bearer}` },
+              });
+              if (!res.ok) return { status: res.status, error: `GET /profile returned HTTP ${res.status}` };
+              const profile = await res.json() as { id?: unknown };
+              return typeof profile.id === 'string' && profile.id !== ''
+                ? { status: res.status, id: profile.id }
+                : { status: res.status, error: 'GET /profile returned no id' };
+            } catch (error) {
+              return { status: 0, error: error instanceof Error ? error.message : String(error) };
+            }
+          };
+          let user = await readUser();
+          // Same replay as every other call: an item reached late in a long run can
+          // find the session expired. A sign-in refused here fails the operation.
+          if (user.status === 401) {
+            bearer = await obtainBearer();
+            user = await readUser();
+          }
+          const expiresAt = sessionExpiry(bearer);
+          out.push({
+            json: {
+              authenticated: true,
+              flow: 'user-key',
+              message: user.error
+                ? 'Session is active, but the user could not be identified.'
+                : 'Session is active.',
+              ...(user.id ? { userId: user.id } : {}),
+              ...(user.error ? { identityError: user.error } : {}),
+              ...(expiresAt ? { expiresAt } : {}),
+            },
+            pairedItem: { item: i },
+          });
+          continue;
+        }
 
         // Replace URL path params {paramName} from input; remaining args → body/query.
         // Story 13.3 (FR53): for multi-manager products, insert the per-operation
@@ -4570,7 +4601,9 @@ const AUTO_ID_ROLE_FIELD: Record<string, { param: string; byValue: Record<string
 
 // HTTP metadata per operation — method + URL template.
 // 'stub: true' means the tool has no REST annotation and requires self-hosted n8n.
-const OPERATION_META: Record<string, { method: string; urlTemplate: string; stub?: true }> = {
+// 'signIn: true' means the endpoint is the one the node signs in at: the operation is
+// answered with the session the node already holds, not sent as a REST call.
+const OPERATION_META: Record<string, { method: string; urlTemplate: string; stub?: true; signIn?: true }> = {
   'evidence_create': { method: 'POST', urlTemplate: "/evidences" },
   'evidence_list': { method: 'GET', urlTemplate: "/case-files/{caseFileId}/evidence-groups/{evidenceGroupId}/evidences" },
   'evidence_seal': { method: 'POST', urlTemplate: "/case-files/{caseFileId}/evidence-groups/{id}/close" },
@@ -4636,7 +4669,7 @@ const OPERATION_META: Record<string, { method: string; urlTemplate: string; stub
   'chat_list': { method: 'GET', urlTemplate: "/case-files/{caseFileId}/chats" },
   'chat_message_list': { method: 'GET', urlTemplate: "/case-files/{caseFileId}/chats/{chatId}/messages" },
   'chat_participant_list': { method: 'GET', urlTemplate: "/case-files/{caseFileId}/chats/{chatId}/participants" },
-  'session_login': { method: 'POST', urlTemplate: "/user-keys/session" },
+  'session_login': { method: 'POST', urlTemplate: "/user-keys/session", signIn: true },
   'profile_get': { method: 'GET', urlTemplate: "/profile" },
   'signature_group_create': { method: 'POST', urlTemplate: "/case-files/{caseFileId}/signature-requests/{requestId}/groups" },
   'signature_group_list': { method: 'GET', urlTemplate: "/case-files/{caseFileId}/signature-requests/{requestId}/groups" },
@@ -4668,9 +4701,31 @@ const OPERATION_META: Record<string, { method: string; urlTemplate: string; stub
   'case_file_delete': { method: 'DELETE', urlTemplate: "/case-files/{caseFileId}" },
 };
 
+// When the session a sign-in opened ends, read from the `exp` the token carries — the
+// only thing read from it. Undefined when it carries none it can report (absent, not
+// a number, already past, or not in seconds): a date is not made up.
+//
+// How long a session lasts is set per deployment and nothing bounds it: one day on
+// one, 180 on another (seen 2026-12). So the only ceiling is the one that tells
+// seconds from milliseconds — ten years ahead is not a session.
+function sessionExpiry(jwt: string): string | undefined {
+  const payload = jwt.split('.')[1];
+  if (!payload) return undefined;
+  try {
+    const { exp } = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { exp?: unknown };
+    if (typeof exp !== 'number' || !Number.isFinite(exp)) return undefined;
+    const expiresAt = exp * 1000;
+    const now = Date.now();
+    if (expiresAt <= now || expiresAt > now + 10 * 365 * 24 * 3600_000) return undefined;
+    return new Date(expiresAt).toISOString();
+  } catch {
+    return undefined;
+  }
+}
+
 // Per-operation input property names for argument gathering.
 const OPERATION_PROPERTY_NAMES: Record<string, readonly string[]> = {
-  'evidence_create': ['caseFileId', 'evidenceGroupId', 'id', 'title', 'fileName', 'hash', 'custodyType', 'fileUrl'],
+  'evidence_create': ['caseFileId', 'evidenceGroupId', 'id', 'title', 'fileName', 'hash', 'custodyType'],
   'evidence_list': ['caseFileId', 'evidenceGroupId', 'filter', 'order', 'page'],
   'evidence_seal': ['caseFileId', 'id', 'evidencesCount', 'webUrl'],
   'evidence_get': ['caseFileId', 'evidenceGroupId', 'id'],
@@ -4742,7 +4797,7 @@ const OPERATION_PROPERTY_NAMES: Record<string, readonly string[]> = {
   'signature_request_create': ['caseFileId', 'id', 'name', 'language', 'signatureType', 'dashboardUrl', 'sequence', 'deadline', 'objectiveId', 'closeCondition'],
   'signature_request_get': ['caseFileId', 'requestId'],
   'signature_request_cancel': ['caseFileId', 'requestId'],
-  'signature_request_add_document': ['caseFileId', 'requestId', 'id', 'title', 'fileName', 'hash', 'groupId', 'convertToPdf', 'fileUrl'],
+  'signature_request_add_document': ['caseFileId', 'requestId', 'id', 'title', 'fileName', 'hash', 'groupId', 'convertToPdf'],
   'signature_document_list': ['caseFileId', 'requestId', 'filter', 'order', 'page'],
   'signature_document_signatory_list': ['caseFileId', 'requestId', 'documentId', 'page'],
   'signature_document_observer_list': ['caseFileId', 'requestId', 'documentId', 'page'],
