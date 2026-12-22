@@ -1,4 +1,4 @@
-// GoCertius node for n8n — @g-digital/n8n-nodes-gocertius 2.3.0. Generated file: do not edit by hand.
+// GoCertius node for n8n — @g-digital/n8n-nodes-gocertius 3.0.0. Generated file: do not edit by hand.
 // The node calls the GoCertius REST API directly — via fetch() for session/token
 // auth, and via n8n's httpRequestWithAuthentication for the OAuth2 service-account style.
 // Operations: evidence_create, evidence_list, evidence_seal, evidence_get, evidence_group_create, evidence_group_list, evidence_group_get, evidence_group_update, evidence_group_delete, evidence_download_url, evidence_update, evidence_delete, dossier_create, dossier_update, dossier_certify, dossier_list, dossier_list_by_user, dossier_get, dossier_template_list, dossier_preview, dossier_document_url, dossier_package_url, dossier_visibility, dossier_delete, dossier_group_certify, dossier_evidence_link, dossier_evidence_list_to_link, dossier_evidence_list, dossier_evidence_list_by_dossier, dossier_evidence_get, dossier_evidence_delete, notification_document_add, notification_request_create, notification_request_send, notification_request_status, notification_receiver_add, notification_certificate_get, notification_request_list, notification_request_update, notification_request_delete, notification_request_duplicate, notification_request_case_file_move, notification_receiver_list, notification_receiver_update, notification_receiver_delete, notification_receiver_add_bulk, notification_receiver_invalid_purge, notification_document_list, notification_document_delete, notification_document_download_url, notification_certificate_list, notification_certificate_document_url, notification_certificate_package_url, case_file_create, case_file_list, case_file_get, case_file_update, chat_create, chat_get, chat_invitation_url, chat_certificate_create, chat_certificate_get, chat_list, chat_message_list, chat_participant_list, session_login, profile_get, signature_group_create, signature_group_list, signature_request_create, signature_request_get, signature_request_cancel, signature_request_add_document, signature_document_list, signature_document_signatory_list, signature_document_observer_list, signature_signatory_progress_list, signature_participant_create, signature_participant_add_bulk, signature_participant_list, signature_participant_update, signature_participant_delete, signature_participant_invalid_purge, assign_validator_to_signatory, signature_validator_list, signature_validator_unassign, activate_signature_request, signature_coordinate_set, signature_certificate_get, signature_request_list, signature_document_signed_url, signature_certificate_package_url, signature_request_resend, signature_request_close
@@ -213,7 +213,7 @@ export class Gocertius implements INodeType {
           {
             name: "Delete",
             value: 'dossier_delete',
-            description: "Deletes a dossier. Available in DRAFT status (to discard before certification) or in CERTIFIED status (to permanently remove the certified dossier). Irreversible. Requires: caseFileId and dossierId.",
+            description: "Deletes a dossier. Available in DRAFT status (to discard before certification) or in CERTIFIED status (to permanently remove the certified dossier; anyone outside who had asked for its withdrawal is emailed that it was accepted). Irreversible. Requires: caseFileId and dossierId.",
             action: 'Delete dossier',
           },
           {
@@ -237,7 +237,7 @@ export class Gocertius implements INodeType {
           {
             name: "Dossier Visibility",
             value: 'dossier_visibility',
-            description: "Updates the visibility (public/private) of a certified dossier. Requires: dossier_certify (CERTIFIED status), caseFileId, dossierId.",
+            description: "Updates the visibility (public/private) of a certified dossier. Anyone outside who has asked for the dossier to be withdrawn is emailed the answer: RECALLED accepts the request, ACCESSIBLE denies it. Requires: dossier_certify (CERTIFIED status), caseFileId, dossierId.",
             action: 'Dossier visibility',
           },
           {
@@ -329,13 +329,13 @@ export class Gocertius implements INodeType {
           {
             name: "Create",
             value: 'evidence_create',
-            description: "Registers a NEW evidence record in an evidence group. Requires: evidence_group_create → evidenceGroupId, case_file_create → caseFileId. Generate a UUID v4 for `ID`; compute the file's SHA-256 hex hash BEFORE calling. INTERNAL (default custodyType): the response returns uploadFileUrl, a presigned S3 URL that expires. PUT the exact bytes to it with header x-amz-checksum-sha256 set to the raw SHA-256 digest in base64 (not the hex), verify with evidence_get/evidence_list, and ONLY THEN call evidence_seal. EXTERNAL registers the hash only; use it only on purpose. WARNING: {code:'EvidenceCreateError'} can come back even when the evidence WAS persisted: check evidence_list before retrying, and never reuse an ID whose outcome is unknown.",
+            description: "Registers a NEW evidence record in an evidence group. Requires: evidence_group_create → evidenceGroupId (a FILE group), case_file_create → caseFileId. Generate a UUID v4 for `ID`; compute the file's SHA-256 hex hash BEFORE calling. INTERNAL (default custodyType): the response returns uploadFileUrl, a presigned S3 URL that expires. PUT the exact bytes to it with header x-amz-checksum-sha256 set to the raw SHA-256 digest in base64 (not the hex), verify with evidence_get/evidence_list, and ONLY THEN call evidence_seal. EXTERNAL registers the hash only; use it only on purpose. WARNING: {code:'EvidenceCreateError'} can come back even when the evidence WAS persisted: check evidence_list before retrying, and never reuse an ID whose outcome is unknown.",
             action: 'Create evidence',
           },
           {
             name: "Create Evidence Group",
             value: 'evidence_group_create',
-            description: "Creates an evidence group inside a case file. Requires: case_file_create → caseFileId. Generate a UUID v4 for `ID`. Set evidenceType to FILE, PHOTO, VIDEO, or WEB_PLUGIN. Returns evidenceGroupId. One group can contain multiple evidence records.",
+            description: "Creates an evidence group inside a case file. Requires: case_file_create → caseFileId. Generate a UUID v4 for `ID`. Set evidenceType to FILE, for any file, images and videos included. Returns evidenceGroupId. One group can contain multiple evidence records.",
             action: 'Create evidence group',
           },
           {
@@ -587,7 +587,7 @@ export class Gocertius implements INodeType {
           {
             name: "Cancel Signature Request",
             value: 'signature_request_cancel',
-            description: "Cancels a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED (refused with 403 in any other status, DRAFT included): it becomes CANCELLED at once and the signing stops. Nothing can be downloaded afterwards: signed documents and certificates exist only for COMPLETED or COMPLETED_MANUAL requests. Irreversible: confirm with your user first. To end the signing early but keep what was already signed, use signature_request_close instead. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body.",
+            description: "Cancels a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED (refused with 403 in any other status, DRAFT included): it becomes CANCELLED at once, the signing stops and every signatory, validator and observer is emailed that it was cancelled. Nothing can be downloaded afterwards: signed documents and certificates exist only for COMPLETED or COMPLETED_MANUAL requests. Irreversible: confirm with your user first. To end the signing early but keep what was already signed, use signature_request_close instead. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body.",
             action: 'Cancel signature request',
           },
           {
@@ -713,13 +713,13 @@ export class Gocertius implements INodeType {
           {
             name: "Signature Request Close",
             value: 'signature_request_close',
-            description: "Closes a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED, ending the signing process before every signatory has signed. Irreversible: confirm with your user first. Asynchronous: the request moves to CLOSING and the platform finishes the close afterwards, so poll signature_request_get until the status is no longer CLOSING. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body.",
+            description: "Closes a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED, ending the signing process before every signatory has signed. Irreversible: confirm with your user first. Asynchronous: the request moves to CLOSING and the platform finishes the close afterwards, so poll signature_request_get until the status is no longer CLOSING; every participant is then emailed that the process has ended, with the signed copies if there are any. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body.",
             action: 'Signature request close',
           },
           {
             name: "Signature Request Resend",
             value: 'signature_request_resend',
-            description: "Sends the signing invitation again to every signatory and validator of a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED (observers are not messaged again) and clears their bounced-email flag. Use it after fixing a bounced or mistyped email with signature_participant_update, or when a signer lost the invitation. This messages real people: confirm with your user before calling it. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body.",
+            description: "Sends the signing invitation again to every signatory and validator of a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED (observers are not messaged again) and clears their bounced-email flag. Use it when signers have lost the invitation; not after signature_participant_update, which already sends it again to the person corrected. This messages real people: confirm with your user before calling it. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body.",
             action: 'Signature request resend',
           },
           {
@@ -731,7 +731,7 @@ export class Gocertius implements INodeType {
           {
             name: "Update Signature Participant",
             value: 'signature_participant_update',
-            description: "Corrects a participant's details before the signature request is activated. Requires: signature_participant_create → participantId, signature_request_create → requestId, case_file_create → caseFileId. Any of groupId, firstName, lastName, email, phonePrefix and phoneNumber may be sent. The role CANNOT be changed, so to turn a signatory into an observer, delete it and create it again. Use this to repair a bounced or mistyped email — signature_participant_list reports emailBounced and validationError. Returns no body; confirm with signature_participant_list.",
+            description: "Corrects a participant's details, while the request is a DRAFT or during the signing. During the signing, whoever had a message pending is sent it again at the new email or phone, and whoever has already signed or validated cannot be changed (409). Requires: signature_participant_create → participantId, signature_request_create → requestId, case_file_create → caseFileId. Any of groupId, firstName, lastName, email, phonePrefix and phoneNumber may be sent. The role CANNOT be changed, so to turn a signatory into an observer, delete it and create it again. Use this to repair a bounced or mistyped email — signature_participant_list reports emailBounced and validationError. Returns no body; confirm with signature_participant_list.",
             action: 'Update signature participant',
           },
         ],
@@ -912,9 +912,6 @@ export class Gocertius implements INodeType {
         type: 'options',
         options: [
           { name: "File", value: "FILE" },
-          { name: "Photo", value: "PHOTO" },
-          { name: "Video", value: "VIDEO" },
-          { name: "Web Plugin", value: "WEB_PLUGIN" },
         ],
         default: "FILE",
         required: true,
@@ -1101,7 +1098,7 @@ export class Gocertius implements INodeType {
         name: 'relevant',
         type: 'boolean',
         default: false,
-        description: "Whether to evidences are created with relevant=true. false leaves this evidence out of dossier_group_certify called without evidenceIds, which certifies only the group's relevant evidences; dossier_evidence_list_to_link can filter on relevant.",
+        description: "Whether to enable this option. Evidences are created with relevant=true. false leaves this evidence out of dossier_group_certify called without evidenceIds, which certifies only the group's relevant evidences; dossier_evidence_list_to_link can filter on relevant.",
         displayOptions: { show: { operation: ['evidence_update'] } },
       },
       {
@@ -1228,7 +1225,7 @@ export class Gocertius implements INodeType {
         name: 'embeddedEvidences',
         type: 'boolean',
         default: false,
-        description: "Whether to optional, default false: the evidence files are not embedded. true embeds the evidence files linked to this dossier as attachments inside the dossier certificate PDF. GoCertius does not offer evidence embedding: on this deployment dossier_create always stores false, whatever is sent. Leave this field unset on GoCertius.",
+        description: "Whether to enable this option. Optional, default false: the evidence files are not embedded. true embeds the evidence files linked to this dossier as attachments inside the dossier certificate PDF. GoCertius does not offer evidence embedding: on this deployment dossier_create always stores false, whatever is sent. Leave this field unset on GoCertius.",
         displayOptions: { show: { operation: ['dossier_create'] } },
       },
       {
@@ -1312,7 +1309,7 @@ export class Gocertius implements INodeType {
         name: 'embeddedEvidences',
         type: 'boolean',
         default: false,
-        description: "Whether to optional. true embeds the evidence files linked to this dossier as attachments inside the dossier certificate PDF; false does not (false is what dossier_create stores by default). GoCertius does not offer evidence embedding: on this deployment dossier_create always stores false, whatever is sent. Leave this field unset on GoCertius.",
+        description: "Whether to enable this option. Optional. true embeds the evidence files linked to this dossier as attachments inside the dossier certificate PDF; false does not (false is what dossier_create stores by default). GoCertius does not offer evidence embedding: on this deployment dossier_create always stores false, whatever is sent. Leave this field unset on GoCertius.",
         displayOptions: { show: { operation: ['dossier_update'] } },
       },
       {
@@ -2099,7 +2096,7 @@ export class Gocertius implements INodeType {
         name: 'embeddedDocuments',
         type: 'boolean',
         default: false,
-        description: "Whether to true embeds the notification's documents in the certificate (409 if the notification has none). Fixed when the certificate is created: to change it, use a new ID.",
+        description: "Whether to enable this option. True embeds the notification's documents in the certificate (409 if the notification has none). Fixed when the certificate is created: to change it, use a new ID.",
         displayOptions: { show: { operation: ['notification_certificate_get'] } },
       },
       {

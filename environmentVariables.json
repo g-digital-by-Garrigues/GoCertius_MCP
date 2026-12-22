@@ -37,7 +37,7 @@
       "name": "MCP_AUTH_USER_KEY"
     },
     {
-      "description": "Path to a file where the SSE bridge persists its state (pollable-task delivery) across restarts. Omit to disable persistence — pollable tasks still work, but in-flight SSE subscriptions are lost on restart.",
+      "description": "Local (stdio) servers only. Path to a file where the SSE bridge persists its state (pollable-task delivery) across restarts. Omit to disable persistence — pollable tasks still work, but in-flight SSE subscriptions are lost on restart.",
       "isRequired": false,
       "isSecret": false,
       "name": "MCP_BRIDGE_STATE_FILE"
