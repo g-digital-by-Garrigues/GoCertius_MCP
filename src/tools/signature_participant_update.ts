@@ -17,14 +17,14 @@ const inputSchema = rawInputSchema;
 
 export const signature_participant_update = defineTool({
   name: "signature_participant_update",
-  description: "Corrects a participant's details before the signature request is activated. Requires: signature_participant_create → participantId, signature_request_create → requestId, case_file_create → caseFileId. Any of groupId, firstName, lastName, email, phonePrefix and phoneNumber may be sent. The role CANNOT be changed, so to turn a signatory into an observer, delete it and create it again. Use this to repair a bounced or mistyped email — signature_participant_list reports emailBounced and validationError. Returns no body; confirm with signature_participant_list.",
+  description: "Corrects a participant's details, while the request is a DRAFT or during the signing. During the signing, whoever had a message pending is sent it again at the new email or phone, and whoever has already signed or validated cannot be changed (409). Requires: signature_participant_create → participantId, signature_request_create → requestId, case_file_create → caseFileId. Any of groupId, firstName, lastName, email, phonePrefix and phoneNumber may be sent. The role CANNOT be changed, so to turn a signatory into an observer, delete it and create it again. Use this to repair a bounced or mistyped email — signature_participant_list reports emailBounced and validationError. Returns no body; confirm with signature_participant_list.",
   inputSchema,
   annotations: {
     title: "Signature Participant Update",
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: false,
-    openWorldHint: false,
+    openWorldHint: true,
   },
   pollable: false,
   idempotencyWindowSeconds: 60,

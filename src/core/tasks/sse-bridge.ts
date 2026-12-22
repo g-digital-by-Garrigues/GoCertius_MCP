@@ -26,6 +26,9 @@
  * is no longer available (InMemoryTaskStore does not survive restarts).
  */
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createLogger } from "../logger.js";
+
+const log = createLogger();
 
 export interface SseEvent {
   type: string;
@@ -236,23 +239,12 @@ export class SseBridge {
         registeredAt: entry.registeredAt,
         newestIdAtRegistration: null,
         ...cfg,
-        onComplete: async (result) => {
-          console.error(
-            JSON.stringify({
-              level: 30,
-              msg: `SSE (recovered after restart): task ${taskId} (${toolName}) completed`,
-              result: JSON.stringify(result).slice(0, 300),
-            }),
-          );
+        onComplete: async () => {
+          log.info(`SSE (recovered after restart): task ${taskId} (${toolName}) completed`);
           this.persistRemove(taskId);
         },
         onFail: async (error) => {
-          console.error(
-            JSON.stringify({
-              level: 40,
-              msg: `SSE (recovered after restart): task ${taskId} (${toolName}) failed — ${error}`,
-            }),
-          );
+          log.warn(`SSE (recovered after restart): task ${taskId} (${toolName}) failed — ${error}`);
           this.persistRemove(taskId);
         },
       });
@@ -388,14 +380,9 @@ export class SseBridge {
         this.pendingEvent = {};
         if (!pending.data) continue;
         const event = pending as SseEvent;
-        // Log every received SSE event for filter debugging
-        console.error(
-          JSON.stringify({
-            level: 20,
-            msg: "SSE event received",
-            event: { type: event.type, id: event.id, data: event.data },
-            pendingTasks: this.tasks.size,
-          }),
+        // For filter debugging. Its payload is the platform's data: it stays out of the log (E23, P10).
+        log.debug(
+          `SSE event ${event.type} (${event.id}) received; ${this.tasks.size} task(s) waiting`,
         );
         await this.dispatchEvent(event);
       }
@@ -412,23 +399,13 @@ export class SseBridge {
       if (this.tasks.get(taskId) !== bridged) continue;
       if (!bridged.filter(event)) continue;
       if (bridged.ignoreEventsBeforeTask && this.isOlderThanTask(eventId, bridged)) {
-        console.error(
-          JSON.stringify({
-            level: 20,
-            msg: `SSE event ${event.id} is older than task ${taskId} — ignored`,
-          }),
-        );
+        log.debug(`SSE event ${event.id} is older than task ${taskId} — ignored`);
         continue;
       }
 
       const terminal = bridged.terminal(event);
       if (terminal && bridged.accept && !(await bridged.accept(terminal, event))) {
-        console.error(
-          JSON.stringify({
-            level: 20,
-            msg: `SSE event ${event.id} is not the outcome of task ${taskId} — ignored`,
-          }),
-        );
+        log.debug(`SSE event ${event.id} is not the outcome of task ${taskId} — ignored`);
         continue;
       }
       // The task may have ended, by another way, while it was being asked.

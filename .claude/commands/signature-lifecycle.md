@@ -241,6 +241,8 @@ Active requests can be cancelled before all signatories have signed:
 signature_request_cancel(caseFileId, requestId)
 ```
 
+Every signatory, validator and observer is emailed that it was cancelled.
+
 ## Status transitions
 
 ```
@@ -260,8 +262,9 @@ or `COMPLETED_MANUAL`.
 | see where it stands | `signature_request_get` (status), `signature_signatory_progress_list` (what each signatory still has to sign) |
 | find my requests | `signature_request_list` |
 | remind the signers who have not signed | `signature_request_resend` |
-| finish it early with what has been signed (irreversible — confirm first) | `signature_request_close` |
-| stop it altogether (irreversible) | `signature_request_cancel` |
+| correct a participant's email or phone | `signature_participant_update` (during the signing it sends them the invitation again) |
+| finish it early with what has been signed (irreversible, and every participant is emailed when it ends — confirm first) | `signature_request_close` |
+| stop it altogether (irreversible, and every participant is emailed — confirm first) | `signature_request_cancel` |
 | the signed PDF of a document | `signature_document_signed_url` (once `COMPLETED`/`COMPLETED_MANUAL`) |
 | the certificate of a document | `signature_certificate_get` (same) |
 | the whole evidence package | `signature_certificate_package_url` (same) |

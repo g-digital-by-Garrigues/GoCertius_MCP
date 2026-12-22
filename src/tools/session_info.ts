@@ -19,8 +19,8 @@ export const session_info = defineTool({
   name: "session_info",
   description:
     "Returns who is authenticated: userId, email, companyId and defaultCaseFileId from GET " +
-    "/profile; `type`, how this MCP session authenticated (always 'UserKey', the server's only " +
-    "flow); and `accountLoginType`, a different fact: how the account itself signs in " +
+    "/profile; `type`, how this MCP session authenticated ('UserKey', or 'EadTrustId' for a person " +
+    "signed in with EADTrust ID on a hosted server); and `accountLoginType`, a different fact: how the account itself signs in " +
     "('Password' or 'OpenId', from /profile, null if missing). Gives the userId that " +
     "case_file_list and other user-scoped tools need; profile_get is its canonical source and " +
     "returns the full profile. No parameters.",
@@ -47,12 +47,11 @@ export const session_info = defineTool({
 
     return {
       userId: profile.id,
-      // How THIS MCP session authenticated. A constant since STR-E18-03: the user key is
-      // the server's only flow, so there is nothing left to infer (it used to be derived
-      // from the absence of the retired email credential). Deliberately NOT sourced from
+      // How THIS MCP session authenticated: the user key, or, on a hosted server that offers
+      // it, sign-in with EADTrust ID (#143). Deliberately NOT sourced from
       // /profile's loginInfo.type, whose enum is ["Password","OpenId"] and has no
       // "UserKey" member — that field answers the next question down, not this one.
-      type: "UserKey",
+      type: ctx.signIn === "eadtrust-id" ? "EadTrustId" : "UserKey",
       // How the ACCOUNT signs in to the product: "Password" | "OpenId". Spec-required, but
       // read defensively — a missing loginInfo reports null rather than crashing the tool.
       accountLoginType: profile.loginInfo?.type ?? null,

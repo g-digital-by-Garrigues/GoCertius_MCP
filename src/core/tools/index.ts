@@ -73,6 +73,8 @@ export interface ToolContext {
   files: FileResolver;
   /** Per-request correlation ID for X-Correlation-Id header propagation (HTTP transport only) */
   correlationId?: string;
+  /** Set when the caller signed in with EADTrust ID (#143) and not with a User Key. HTTP only. */
+  signIn?: "eadtrust-id";
   /**
    * MCP elicitation — prompts the user via the client UI and waits for input.
    * Undefined when the client does not support elicitation.
@@ -126,6 +128,8 @@ export interface PollStatusCheck {
    * identical call made afterwards is run, not answered with it.
    */
   timedOut?: true;
+  /** The operation ended without doing anything of what the call asked for: an identical call runs again. */
+  repeatable?: boolean;
 }
 
 /**
@@ -327,6 +331,19 @@ export function applyFieldGlosses<T extends ZodType>(
   if (Object.keys(extension).length === 0) return schema;
   // biome-ignore lint/suspicious/noExplicitAny: ZodObject.extend's generic shape typing can't express a dynamically-keyed partial extension
   return (schema as any).extend(extension) as T;
+}
+
+/**
+ * The same enum field, refusing any other value with `message`: what an agent has to know when the values left
+ * out exist but are not for it to use (#142). A missing value keeps zod's own message.
+ */
+export function refuseOtherValues<T extends ZodType>(schema: T, message: string): T {
+  const inner = schema instanceof z.ZodOptional ? schema.unwrap() : schema;
+  if (!(inner instanceof z.ZodEnum)) throw new Error("refuseOtherValues: not an enum field");
+  const strict = z.enum(inner.options as [string, ...string[]], {
+    error: (issue) => (issue.input === undefined ? undefined : message),
+  });
+  return (schema instanceof z.ZodOptional ? strict.optional() : strict) as unknown as T;
 }
 
 export class ToolRegistry {

@@ -17,14 +17,14 @@ const inputSchema = rawInputSchema;
 
 export const dossier_visibility = defineTool({
   name: "dossier_visibility",
-  description: "Updates the visibility (public/private) of a certified dossier. Requires: dossier_certify (CERTIFIED status), caseFileId, dossierId.",
+  description: "Updates the visibility (public/private) of a certified dossier. Anyone outside who has asked for the dossier to be withdrawn is emailed the answer: RECALLED accepts the request, ACCESSIBLE denies it. Requires: dossier_certify (CERTIFIED status), caseFileId, dossierId.",
   inputSchema,
   annotations: {
     title: "Dossier Visibility",
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: false,
-    openWorldHint: false,
+    openWorldHint: true,
   },
   pollable: false,
   idempotencyWindowSeconds: 60,

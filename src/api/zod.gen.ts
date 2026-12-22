@@ -2,6 +2,9 @@
 
 import * as z from 'zod';
 
+// Date-times may leave the seconds out, as every published version accepts (zod 4.6 would refuse them).
+export const dateTime = { pattern: /^(?:(?:\d\d[2468][048]|\d\d[13579][26]|\d\d0[48]|[02468][048]00|[13579][26]00)-02-29|\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\d|30)|(?:02)-(?:0[1-9]|1\d|2[0-8])))T(?:(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z))$/ } as object;
+
 export const zCreateEadtrustIdSessionControllerRunResponse = z.object({
     jwt: z.string()
 });
@@ -1519,8 +1522,8 @@ export const zListDossierEvidencesToLinkControllerRunQuery = z.object({
         caseFileId: z.uuid().optional(),
         ids: z.array(z.uuid()).optional(),
         evidenceGroupIds: z.array(z.uuid()).optional(),
-        capturedFrom: z.iso.datetime().optional(),
-        capturedUntil: z.iso.datetime().optional(),
+        capturedFrom: z.iso.datetime(dateTime).optional(),
+        capturedUntil: z.iso.datetime(dateTime).optional(),
         relevant: z.boolean().optional(),
         id: z.string().optional()
     }).optional(),
@@ -1811,12 +1814,7 @@ export const zCreateEvidenceControllerRunResponse = z.object({
 
 export const zCreateEvidenceGroupControllerRunBody = z.object({
     id: z.uuid(),
-    evidenceType: z.enum([
-        'FILE',
-        'PHOTO',
-        'VIDEO',
-        'WEB_PLUGIN'
-    ]),
+    evidenceType: z.enum(['FILE']),
     name: z.string().max(64),
     description: z.string().max(160).optional(),
     caseFileId: z.uuid(),
@@ -1956,8 +1954,8 @@ export const zListEvidenceGroupsControllerRunQuery = z.object({
         caseFileId: z.string().optional(),
         createdById: z.string().optional(),
         name: z.string().optional(),
-        createdFrom: z.iso.datetime().optional(),
-        createdUntil: z.iso.datetime().optional(),
+        createdFrom: z.iso.datetime(dateTime).optional(),
+        createdUntil: z.iso.datetime(dateTime).optional(),
         status: z.enum([
             'OPEN',
             'CLOSED',
@@ -2027,8 +2025,8 @@ export const zListEvidencesByCaseFileControllerRunQuery = z.object({
             'IN_PROCESS',
             'ERROR'
         ]).optional(),
-        capturedFrom: z.iso.datetime().optional(),
-        capturedUntil: z.iso.datetime().optional(),
+        capturedFrom: z.iso.datetime(dateTime).optional(),
+        capturedUntil: z.iso.datetime(dateTime).optional(),
         relevant: z.boolean().optional(),
         favorite: z.boolean().optional(),
         collectionMetadata: z.boolean().optional(),
@@ -2090,8 +2088,8 @@ export const zListEvidencesControllerRunQuery = z.object({
             'IN_PROCESS',
             'ERROR'
         ]).optional(),
-        capturedFrom: z.iso.datetime().optional(),
-        capturedUntil: z.iso.datetime().optional(),
+        capturedFrom: z.iso.datetime(dateTime).optional(),
+        capturedUntil: z.iso.datetime(dateTime).optional(),
         relevant: z.boolean().optional(),
         favorite: z.boolean().optional(),
         collectionMetadata: z.boolean().optional(),

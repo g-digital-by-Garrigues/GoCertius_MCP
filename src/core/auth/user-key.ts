@@ -60,15 +60,8 @@ export class UserKeyAdapter implements AuthAdapter {
         const body = (await res.json().catch(() => undefined)) as
           | { code?: string; info?: { pendingLegalTextCodes?: unknown } }
           | undefined;
-        if (body?.code === "RequiredToAcceptNewLegalTexts") {
-          const codes = Array.isArray(body.info?.pendingLegalTextCodes)
-            ? body.info.pendingLegalTextCodes.filter((c): c is string => typeof c === "string")
-            : [];
-          throw new HumanActionRequiredError(
-            `The platform requires the account behind ${this.keyLabel} to accept new legal texts${codes.length ? ` (${codes.join(", ")})` : ""} before any session can open.`,
-            "Only a person can do this: sign in to the platform's web app with that account and accept the new legal texts, then call again. Retrying, or changing the key, will not help — tell your user.",
-          );
-        }
+        const err = legalTextsError(body, `the account behind ${this.keyLabel}`);
+        if (err) throw err;
       }
       // g-certius-back (origin/pro, user-key.strategy.ts) answers 401 to every bad, expired or revoked key.
       // A refusal is final for this key: CredentialRejectedError tells AuthSession not to retry it.
@@ -102,6 +95,24 @@ export class UserKeyAdapter implements AuthAdapter {
     // The user key is long-lived; refresh = exchange it again for a fresh session JWT.
     return this.login();
   }
+}
+
+/** The platform's 409 RequiredToAcceptNewLegalTexts as what a person has to do; undefined for any other answer. */
+export function legalTextsError(
+  body: { code?: unknown; info?: unknown } | undefined,
+  who: string,
+): HumanActionRequiredError | undefined {
+  if (body?.code !== "RequiredToAcceptNewLegalTexts") return undefined;
+  const pending = (body.info as { pendingLegalTextCodes?: unknown } | undefined)
+    ?.pendingLegalTextCodes;
+  const codes = Array.isArray(pending)
+    ? pending.filter((c): c is string => typeof c === "string")
+    : [];
+  const which = codes.length ? ` (${codes.join(", ")})` : "";
+  return new HumanActionRequiredError(
+    `The platform requires ${who} to accept new legal texts${which} before any session can open.`,
+    "Only a person can do this: sign in to the platform's web app with that account and accept the new legal texts, then call again. Retrying, or changing the key, will not help — tell your user.",
+  );
 }
 
 const FALLBACK_TTL_MS = 23 * 3600_000;

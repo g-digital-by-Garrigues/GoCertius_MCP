@@ -49,7 +49,8 @@ export const signature_request_add_document = defineTool({
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: true,
-    openWorldHint: false,
+    // `fileUrl`: the server downloads from whatever address it is given (#145).
+    openWorldHint: true,
   },
   pollable: false,
   idempotencyWindowSeconds: 60,

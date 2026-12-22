@@ -16,12 +16,20 @@
  *   5. SSE bridge: upstream events update task state when available (E7)
  */
 
+import type { TaskStore } from "@modelcontextprotocol/sdk/experimental";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import {
+  CallToolRequestSchema,
+  type CallToolResult,
+  ErrorCode,
+  McpError,
+} from "@modelcontextprotocol/sdk/types.js";
 import type { ZodRawShape } from "zod";
 import { z } from "zod";
 import { AuthConfigError, detectAuthAdapter } from "./auth/detect.js";
 import { CredentialRejectedError, HumanActionRequiredError } from "./auth/errors.js";
 import { createBearerIntrospector } from "./auth/introspect.js";
+import { RemoteOAuthSessions, readOAuthResourceConfig } from "./auth/oauth-resource.js";
 import { RemoteUserKeySessions } from "./auth/remote-user-key.js";
 import { executeWithAuthRetry, type ToolAuth } from "./auth/retry.js";
 import type { AuthSession } from "./auth/session.js";
@@ -56,10 +64,14 @@ import {
   signatureRequestFilter,
   signatureRequestTerminal,
 } from "./tasks/sse-bridge.js";
-import { createTaskStore } from "./tasks/task-store.js";
+import {
+  assertTaskStoreIsolatesCallers,
+  createTaskStore,
+  taskStoreForCaller,
+} from "./tasks/task-store.js";
 import type { PollConfig, PollStatusCheck } from "./tools/index.js";
 import { type ToolContext, type ToolSpec, toolRequiresAuth } from "./tools/index.js";
-import { HttpTransport } from "./transport/http.js";
+import { HttpTransport, type RequestHandlerFactory } from "./transport/http.js";
 import { type HttpRequestContext, httpRequestContext } from "./transport/request-context.js";
 import { selectTransport } from "./transport/select.js";
 
@@ -75,7 +87,7 @@ export interface ServerConfig {
   sseBridge?: boolean;
   /**
    * #139 — GoCertius and EAD Enterprise Suite only (product `authFlows: ["user-key"]`; EAD Factory has no user
-   * keys and never sets it). In HTTP mode a caller may send its User Key as `Authorization: Bearer <User Key>`:
+   * keys and never sets it). In HTTP mode a caller may send its User Key (`Authorization: Bearer <User Key>`, or alone, #146):
    * the server exchanges it at `<MCP_API_BASE_URL ?? defaultApiBaseUrl>/user-keys/session` — the host every
    * generated tool calls, so the session is minted where it will be used — and runs the call on that session.
    * Absent: the HTTP transport behaves exactly as before.
@@ -101,15 +113,25 @@ function sessionForCall(
 /**
  * A result-cache key confined to the caller (code review 2026-12-16). stdio has one caller and keeps the plain
  * key; over HTTP the same input from two callers must never share a cached result or a replayed task.
+ * Exported for tests only.
  */
-function callerScopedKey(key: string, httpCtx: HttpRequestContext | undefined): string {
-  return httpCtx?.callerId ? `${httpCtx.callerId}:${key}` : key;
+export function callerScopedKey(key: string, httpCtx: HttpRequestContext | undefined): string {
+  if (!httpCtx) return key;
+  // The type says a request names its caller. One built without (a cast, a hand-made context)
+  // must not put every such request in one bucket: that would be the shared cache again.
+  if (typeof httpCtx.callerId !== "string" || httpCtx.callerId.length === 0) {
+    throw new Error("callerScopedKey: the request names no caller to confine the cache to");
+  }
+  return `${httpCtx.callerId}:${key}`;
 }
 
 /** What to check when the credential behind a call is refused — the caller's header key or the server's own. */
 function credentialRemediation(httpCtx: HttpRequestContext | undefined): string {
+  if (httpCtx?.oauth) {
+    return "The EADTrust ID sign-in is no longer valid. Sign in again from your MCP client, then retry.";
+  }
   return httpCtx?.authSession
-    ? "Check the User Key your MCP client sends in Authorization: Bearer — user keys expire and can be revoked. Retrying with the same key will not help."
+    ? "Check the User Key your MCP client sends — user keys expire and can be revoked. Retrying with the same key will not help."
     : "Check MCP_AUTH_* credentials in your server config.";
 }
 
@@ -219,12 +241,136 @@ export function selectRegistrableTools(
   return registrable;
 }
 
+/**
+ * Tasks that can answer an identical call, over all callers. They have a cache of their own, and a large one:
+ * in the results' cache other callers' calls could push one out within its window, and the next identical call
+ * would then seal or send again. A caller has at most MAX_TASKS_PER_CALLER of them at once.
+ */
+const MAX_REPLAYED_TASKS = 100_000;
+
+/** What the process shares with every McpServer it builds: the tools and what they run on. */
+export interface ToolRegistrationDeps {
+  /** The tools to register — already settled for this deployment (selectRegistrableTools). */
+  tools: ToolSpec[];
+  /** The server's own session (stdio). Over HTTP a call runs on its caller's (sessionForCall). */
+  authSession: AuthSession | null;
+  idempotency: IdempotencyCache;
+  /** The tasks that answer an identical call. Apart from `idempotency`: see MAX_REPLAYED_TASKS. */
+  replays: IdempotencyCache;
+  sseBridge: SseBridge | null;
+  log: ReturnType<typeof createLogger>;
+}
+
+/**
+ * The most elements (array items and object properties, at any depth) one tool call may carry. The SDK checks
+ * nothing unless told (GHSA-46jr-4wx8-v453): one call with a huge array could take the memory every caller
+ * shares. About 5,000 recipients in one bulk call; approved by Hugo, 2026-12-22 (E23, P1).
+ */
+export const MAX_TOOL_INPUT_ELEMENTS = 50_000;
+
+/**
+ * A call that asks for a task and fails before there is one has to answer with a protocol error. The SDK
+ * instead turns the failure into a tool result and then rejects that result for not being a task, so the caller
+ * read "Invalid task creation result" and never why: too many tasks, too large an input, legal texts to accept.
+ */
+function reportTaskCreationErrors({ server }: McpServer): void {
+  const setRequestHandler = server.setRequestHandler.bind(server) as (
+    schema: unknown,
+    handler: (request: unknown, extra: unknown) => unknown,
+  ) => void;
+  server.setRequestHandler = ((schema: unknown, handler: (r: unknown, e: unknown) => unknown) => {
+    if (schema !== CallToolRequestSchema) return setRequestHandler(schema, handler);
+    setRequestHandler(schema, async (request, extra) => {
+      const result = (await handler(request, extra)) as Partial<CallToolResult> & {
+        task?: unknown;
+      };
+      const asksForTask = (request as { params?: { task?: unknown } }).params?.task !== undefined;
+      if (asksForTask && result.isError && result.task === undefined) {
+        const texts = (result.content ?? []).flatMap((c) => (c.type === "text" ? [c.text] : []));
+        throw new McpError(ErrorCode.InvalidParams, texts.join("\n") || "The task was not created");
+      }
+      return result;
+    });
+  }) as typeof server.setRequestHandler;
+}
+
+/** An McpServer with every tool registered, keeping its tasks in `taskStore`. */
+function buildMcpServer(
+  info: Pick<ServerConfig, "name" | "version">,
+  deps: ToolRegistrationDeps,
+  taskStore: TaskStore,
+): McpServer {
+  const mcpServer = new McpServer({ name: info.name, version: info.version }, {
+    capabilities: {
+      tasks: { requests: { tools: { call: {} } } },
+    },
+    taskStore,
+    maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS,
+    // biome-ignore lint/suspicious/noExplicitAny: ServerOptions under exactOptionalPropertyTypes
+  } as any);
+  reportTaskCreationErrors(mcpServer); // before the first tool: that is when the SDK sets its handler
+  for (const tool of deps.tools) {
+    if (tool.pollable) {
+      registerPollableTool(
+        mcpServer,
+        tool,
+        deps.authSession,
+        deps.replays,
+        deps.sseBridge,
+        deps.log,
+        info.name,
+        info.version,
+      );
+    } else {
+      registerSyncTool(
+        mcpServer,
+        tool,
+        deps.authSession,
+        deps.idempotency,
+        deps.log,
+        info.name,
+        info.version,
+      );
+    }
+  }
+  return mcpServer;
+}
+
+/**
+ * What the HTTP transport calls for every request: a fresh McpServer whose task store is the
+ * caller's view of `taskStore`. The view is built from the request's own context, handed over by
+ * the transport, and not looked up from the async context when a task is read or completed: a
+ * task's result is stored from background work and from the events bridge, whose callbacks run
+ * in the async context of whichever request opened the stream.
+ *
+ * Exported for tests (task-isolation.test.ts drives a real HttpTransport through it); not
+ * re-exported from index.ts.
+ */
+export function createHttpRequestHandlerFactory(
+  info: Pick<ServerConfig, "name" | "version">,
+  deps: ToolRegistrationDeps,
+  taskStore: TaskStore,
+): RequestHandlerFactory {
+  return async (reqTransport, context) => {
+    const requestServer = buildMcpServer(
+      info,
+      deps,
+      taskStoreForCaller(taskStore, context.callerId),
+    );
+    // biome-ignore lint/suspicious/noExplicitAny: SDK transport type mismatch under exactOptionalPropertyTypes
+    await requestServer.connect(reqTransport as any);
+    return requestServer;
+  };
+}
+
 export async function createServer(config: ServerConfig): Promise<void> {
   const log = createLogger();
   const idempotency = new IdempotencyCache();
-  // Process-wide, not per-session/per-request (Story 4.1): the SDK's InMemoryTaskStore is
-  // itself session-agnostic (tasks are looked up by their own globally-unique taskId), so a
-  // single shared instance keeps Tasks working across separate stateless HTTP requests.
+  const replays = new IdempotencyCache(MAX_REPLAYED_TASKS);
+  // Process-wide, not per-session/per-request (Story 4.1): one instance keeps Tasks working
+  // across separate stateless HTTP requests. Over HTTP no request reaches it directly: each
+  // gets a store bound to its caller (taskStoreForCaller), so a task is found only by the
+  // credential that created it. stdio has one caller and uses it as is.
   const taskStore = createTaskStore();
 
   // Fail-closed (retro review 2026-09-02). This used to catch AuthConfigError, log it
@@ -251,8 +397,12 @@ export async function createServer(config: ServerConfig): Promise<void> {
 
   // SSE bridge — connects lazily when first pollable task is registered (E7, STR-E7-01).
   // Persistence: MCP_BRIDGE_STATE_FILE env var (STR-E13-02); omit to disable.
+  // Never over HTTP (E23, P4): it listens on the server's own credential, so a shared server that had one
+  // configured would match its operator's company events against its callers' tasks. Callers' tasks end by
+  // their own polling there.
+  const transport = selectTransport();
   const sseBridge: SseBridge | null =
-    config.sseBridge === false
+    config.sseBridge === false || transport instanceof HttpTransport
       ? null
       : new SseBridge(
           async () => {
@@ -274,16 +424,21 @@ export async function createServer(config: ServerConfig): Promise<void> {
           process.env.MCP_BRIDGE_STATE_FILE,
           (toolName, filterKey) => getSseBridgeConfig(toolName, { id: filterKey }),
         );
-  if (!sseBridge)
-    log.info("SSE bridge disabled for this product: pollable tools use their own polling.");
+  if (!sseBridge) log.info("SSE bridge not used here: pollable tools use their own polling.");
 
   // STR-E18-04: settle the registered tool surface ONCE, before either registration
   // loop below, so the stateless HTTP factory (which rebuilds an McpServer per request)
   // and the stdio path always advertise the same tools, and any withheld-tool log line
   // is emitted a single time at startup.
   const registrableTools = selectRegistrableTools(config.tools, log);
-
-  const transport = selectTransport();
+  const registrationDeps: ToolRegistrationDeps = {
+    tools: registrableTools,
+    authSession,
+    idempotency,
+    replays,
+    sseBridge,
+    log,
+  };
 
   if (transport instanceof HttpTransport) {
     // Wire SSE bridge status into /healthz (STR-E8-03)
@@ -305,7 +460,7 @@ export async function createServer(config: ServerConfig): Promise<void> {
       }
     }
 
-    // #139 — GoCertius and EAD Enterprise Suite: accept the caller's User Key in Authorization: Bearer.
+    // #139 — GoCertius and EAD Enterprise Suite: accept the caller's User Key (Authorization, or X-API-Key since #146).
     // Same host resolution as every generated tool (`MCP_API_BASE_URL ?? <product default>`).
     if (config.remoteUserKey) {
       // Exactly the tools' own resolution (`??`), so the session is always minted on the host it is sent to.
@@ -324,48 +479,29 @@ export async function createServer(config: ServerConfig): Promise<void> {
       transport.setRemoteUserKeySessions(new RemoteUserKeySessions(exchangeBaseUrl));
       log.info(
         { transport: "http" },
-        "Callers may authenticate with their own User Key (Authorization: Bearer <User Key>).",
+        "Callers may authenticate with their own User Key (Authorization: Bearer <User Key>, the key alone, or X-API-Key).",
       );
+
+      // #143 — hosted deployments only. A partial configuration throws: the server does not start.
+      const oauth = readOAuthResourceConfig();
+      if (oauth) {
+        transport.setOAuthSessions(new RemoteOAuthSessions(oauth, exchangeBaseUrl));
+        log.info(
+          { transport: "http" },
+          `Callers may also sign in with EADTrust ID (${oauth.issuer}), as ${oauth.resourceUrl}.`,
+        );
+      }
     }
 
     // Stateless mode (Story 4.1, ADR-A8 amended): a fresh McpServer is constructed and
     // connected for EVERY request (matching the MCP SDK's own stateless reference example),
-    // sharing the process-wide taskStore/authSession/idempotency/sseBridge singletons.
-    transport.setRequestHandlerFactory(async (reqTransport) => {
-      const requestServer = new McpServer({ name: config.name, version: config.version }, {
-        capabilities: {
-          tasks: { requests: { tools: { call: {} } } },
-        },
-        taskStore,
-      } as any);
-      for (const tool of registrableTools) {
-        if (tool.pollable) {
-          registerPollableTool(
-            requestServer,
-            tool,
-            authSession,
-            idempotency,
-            sseBridge,
-            log,
-            config.name,
-            config.version,
-          );
-        } else {
-          registerSyncTool(
-            requestServer,
-            tool,
-            authSession,
-            idempotency,
-            log,
-            config.name,
-            config.version,
-          );
-        }
-      }
-      // biome-ignore lint/suspicious/noExplicitAny: SDK transport type mismatch under exactOptionalPropertyTypes
-      await requestServer.connect(reqTransport as any);
-      return requestServer;
-    });
+    // sharing the process-wide authSession/idempotency/sseBridge singletons and seeing the
+    // process-wide task store only through its caller's view of it. That view names the
+    // owner; the store is what hides a task from the others, so it is asked before listening.
+    await assertTaskStoreIsolatesCallers(taskStore);
+    transport.setRequestHandlerFactory(
+      createHttpRequestHandlerFactory(config, registrationDeps, taskStore),
+    );
 
     log.info({ transport: "http" }, `Starting ${config.name} v${config.version}`);
     await transport.start();
@@ -375,36 +511,13 @@ export async function createServer(config: ServerConfig): Promise<void> {
       process.exit(0);
     });
   } else {
-    const mcpServer = new McpServer({ name: config.name, version: config.version }, {
-      capabilities: {
-        tasks: { requests: { tools: { call: {} } } },
-      },
-      taskStore,
-    } as any);
-    for (const tool of registrableTools) {
-      if (tool.pollable) {
-        registerPollableTool(
-          mcpServer,
-          tool,
-          authSession,
-          idempotency,
-          sseBridge,
-          log,
-          config.name,
-          config.version,
-        );
-      } else {
-        registerSyncTool(
-          mcpServer,
-          tool,
-          authSession,
-          idempotency,
-          log,
-          config.name,
-          config.version,
-        );
-      }
-    }
+    const mcpServer = buildMcpServer(config, registrationDeps, taskStore);
+    // A message the transport cannot read is skipped (not JSON-RPC) or ends the transport (over
+    // STDIO_MAX_MESSAGE_BYTES). The SDK reports it here and nowhere else: unlogged, the server
+    // would be gone for its client with nothing said.
+    mcpServer.server.onerror = (err) => {
+      log.error({ err, transport: "stdio" }, "MCP transport error");
+    };
 
     log.info({ transport: "stdio" }, `Starting ${config.name} v${config.version}`);
     await mcpServer.connect(transport);
@@ -553,7 +666,7 @@ export function registerPollableTool(
   mcpServer: McpServer,
   tool: ToolSpec,
   authSession: AuthSession | null,
-  idempotency: IdempotencyCache,
+  replays: IdempotencyCache,
   sseBridge: SseBridge | null,
   log: ReturnType<typeof createLogger>,
   pkg: string,
@@ -614,12 +727,29 @@ export function registerPollableTool(
         // Without this, every retry created a NEW task re-running the entire operation
         // (duplicate uploads / sealed groups). Replay within the tool's window returns
         // the SAME task — task-aware and task-unaware retries both converge on the
-        // original task, whose result the SDK then serves from the shared taskStore.
-        // Note: keyed by (tool, input) only — identity-agnostic, matching the sync
-        // path's existing cache semantics.
+        // original task, whose result the SDK then serves from the caller's task store.
+        // Keyed by (caller, tool, input) over HTTP, as the sync path's cache is: the same
+        // input from another caller is another task. stdio has one caller: (tool, input).
         const replayKey = callerScopedKey(IdempotencyCache.computeKey(tool.name, input), httpCtx);
-        const replayedTask = idempotency.get(tool.name, replayKey);
-        if (replayedTask) {
+        const replayed = replays.get(tool.name, replayKey);
+        if (replayed) {
+          // Perhaps still being created, by an identical call that came just before (see below).
+          const replayedTask = (await replayed) as { taskId: string };
+          // A caller over its task limit loses its oldest finished tasks, and a cancelled one has no result to
+          // give. The operation did run, so it is not run again here (a second seal, a second sending): the
+          // agent is told where to look instead.
+          const kept = (await Promise.resolve(
+            // biome-ignore lint/suspicious/noExplicitAny: RequestTaskStore not exported from public SDK surface
+            (extra.taskStore as any).getTask(replayedTask.taskId),
+          ).catch(() => null)) as { status: string } | null;
+          if (!kept || kept.status === "cancelled") {
+            const why = kept
+              ? "its task was cancelled: that ends the wait, not the operation, which may have gone through"
+              : "its task is no longer kept: the server keeps a limited number of finished tasks per caller";
+            throw new Error(
+              `${tool.name} already ran with this same input, and ${why}. Do not repeat the call; read the current state of what it worked on.`,
+            );
+          }
           log.info(
             { tool: tool.name },
             "Pollable replay within idempotency window — returning the original task",
@@ -629,23 +759,30 @@ export function registerPollableTool(
 
         // ADR-A4-shaped key exposed to tools via ctx.getIdempotencyKey() (Story 4.5).
         const idempotencyKeyHeader = buildIdempotencyKeyHeader(pkg, version, tool.name, input);
-        const ctx = buildToolContext(idempotencyKeyHeader, auth, mcpServer, idempotency, session);
+        const ctx = buildToolContext(idempotencyKeyHeader, auth, mcpServer, replays, session);
 
         // sseOnly tools wait for human action (signature, notification read) — use 7-day TTL.
         // Other pollable tools use 24h, and so does an sseOnly tool whose wait is bounded by
         // its own polling.
         const ttl = tool.sseOnly && !tool.pollForCompletion ? 7 * 86_400_000 : 86_400_000;
+        // The key is taken before anything is waited for: of two identical calls that arrive together, the
+        // second finds the first one's task on its way instead of starting the operation too.
         // biome-ignore lint/suspicious/noExplicitAny: RequestTaskStore not exported from public SDK surface
-        const task = await (extra.taskStore as any).createTask({ ttl });
-        idempotency.set(tool.name, replayKey, task, tool.idempotencyWindowSeconds);
+        const creation = Promise.resolve((extra.taskStore as any).createTask({ ttl }));
+        replays.set(tool.name, replayKey, creation, tool.idempotencyWindowSeconds);
+        const task = await creation.catch((err: unknown) => {
+          if (replays.get(tool.name, replayKey) === creation) replays.delete(tool.name, replayKey);
+          throw err;
+        });
+        replays.set(tool.name, replayKey, task, tool.idempotencyWindowSeconds);
         // biome-ignore lint/suspicious/noExplicitAny: same as above
         const capturedStore: any = extra.taskStore;
         const taskId = task.taskId as string;
-        // A task that ended as failed must not answer the retry: the next identical call has to
-        // run again. (Only while the cache still holds this task, not a later one.)
+        // Forgets the task, so that the next identical call runs. (Only while the cache still holds this
+        // task, not a later one.) For a task whose work never started, or that can be started again.
         const forgetReplay = () => {
-          const cached = idempotency.get(tool.name, replayKey) as { taskId?: string } | undefined;
-          if (cached?.taskId === taskId) idempotency.delete(tool.name, replayKey);
+          const cached = replays.get(tool.name, replayKey) as { taskId?: string } | undefined;
+          if (cached?.taskId === taskId) replays.delete(tool.name, replayKey);
         };
 
         // Register with SSE bridge if this tool has upstream events
@@ -761,13 +898,7 @@ export function registerPollableTool(
             buildContext: (retryAuth) =>
               retryAuth === auth
                 ? ctx
-                : buildToolContext(
-                    idempotencyKeyHeader,
-                    retryAuth,
-                    mcpServer,
-                    idempotency,
-                    session,
-                  ),
+                : buildToolContext(idempotencyKeyHeader, retryAuth, mcpServer, replays, session),
             transport: httpCtx ? "http" : "stdio",
             onAccepted: (confirm) => {
               accepted = true;
@@ -788,7 +919,16 @@ export function registerPollableTool(
           // tolerates the resulting already-terminal race). Degraded-polling (Story 5.2) only
           // kicks in when there's no SSE bridge for this tool — SSE is always preferred when
           // available, to avoid polling the upstream status endpoint needlessly.
-          void executePollable(tool, input, ctx, taskId, capturedStore, log, bridgeCfg !== null);
+          void executePollable(
+            tool,
+            input,
+            ctx,
+            taskId,
+            capturedStore,
+            log,
+            bridgeCfg !== null,
+            forgetReplay,
+          );
         }
 
         return { task };
@@ -818,12 +958,21 @@ export async function executePollable(
   taskStore: any,
   log: ReturnType<typeof createLogger>,
   hasSseBridge: boolean,
+  /**
+   * Called when the operation itself failed, or its outcome is `repeatable`, so that the next identical call
+   * runs instead of being told the same (P17). NOT when it was accepted and only the wait for its outcome failed or ran out: running it again
+   * would seal the files, or send the notification, a second time (Story 21-09).
+   */
+  onNotStarted: () => void = () => {},
 ): Promise<void> {
+  let accepted = false;
+  let kickoff: unknown;
   try {
-    const kickoff = await withMetrics(tool.name, () => tool.execute(input, ctx), {
+    kickoff = await withMetrics(tool.name, () => tool.execute(input, ctx), {
       pollable: true,
       transport: ctx.correlationId ? "http" : "stdio",
     });
+    accepted = true;
 
     // Degraded-polling fallback (ADR-A7, Story 5.2): only when there's no SSE bridge for
     // this tool (SSE is always preferred when available) and the tool declares how to
@@ -835,6 +984,7 @@ export async function executePollable(
         log,
         tool.name,
       );
+      if (final.repeatable) onNotStarted();
       if (final.status === "failed") {
         await safeStoreTaskResult(
           taskStore,
@@ -866,8 +1016,13 @@ export async function executePollable(
       tool.name,
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    let msg = err instanceof Error ? err.message : String(err);
     log.error({ tool: tool.name, err }, `Pollable background error for task ${taskId}`);
+    if (accepted) {
+      msg += `\nThe operation had already been accepted: ${JSON.stringify(kickoff)?.slice(0, 2000)}. Do not repeat the call; read its current state.`;
+    } else {
+      onNotStarted();
+    }
     await safeStoreTaskResult(
       taskStore,
       taskId,
@@ -1106,6 +1261,12 @@ export async function safeStoreTaskResult(
       );
       return false;
     }
+    // The SDK stores the result and then notifies the client. Over HTTP the request that created the task
+    // has usually closed by then and the notification fails, with the result already stored (E23, P15).
+    const task = await Promise.resolve()
+      .then(() => taskStore.getTask(taskId))
+      .catch(() => null);
+    if (task?.status === status) return true;
     log.error({ tool: toolName, err }, `Failed to store ${status} result for task ${taskId}`);
     return false;
   }
@@ -1136,6 +1297,7 @@ export function buildToolContext(
     auth,
     files: createFileResolver({ transportMode: httpCtx ? "http" : "stdio" }),
     ...(httpCtx?.correlationId !== undefined ? { correlationId: httpCtx.correlationId } : {}),
+    ...(httpCtx?.oauth ? { signIn: "eadtrust-id" as const } : {}),
     // biome-ignore lint/suspicious/noExplicitAny: ElicitRequestParams exactOptionalPropertyTypes mismatch
     elicitInput: async (params) => (await mcpServer.server.elicitInput(params as any)) as any,
     // ctx.reauthenticate (STR-E18-02): the only way a tool can affect the session the

@@ -6,6 +6,7 @@
  * client — not a bespoke verifier. Secret is sent via Authorization: Basic and MUST
  * never be logged or echoed in an error.
  */
+import { createHash } from "node:crypto";
 import { AuthConfigError, type AuthEnv } from "./detect.js";
 
 export interface IntrospectionConfig {
@@ -14,11 +15,27 @@ export interface IntrospectionConfig {
   clientSecret: string;
 }
 
+/** What the authorization server says of a token. */
+export interface IntrospectedBearer {
+  active: boolean;
+  /**
+   * Who the token belongs to, as a hash of issuer, client and subject: the same after the token is renewed
+   * (E23, P5). Absent when the answer names no `sub`: a client alone may stand for many people. A token the
+   * client got for itself (client_credentials) names the client as its subject, and is the client: whoever
+   * holds that client's credentials reaches the same data on the platform.
+   */
+  callerId?: string;
+}
+
 export class BearerIntrospector {
   constructor(private readonly config: IntrospectionConfig) {}
 
   /** True only when the introspection endpoint reports the token as active. */
   async isActive(token: string): Promise<boolean> {
+    return (await this.introspect(token)).active;
+  }
+
+  async introspect(token: string): Promise<IntrospectedBearer> {
     const basic = Buffer.from(`${this.config.clientId}:${this.config.clientSecret}`).toString(
       "base64",
     );
@@ -36,8 +53,14 @@ export class BearerIntrospector {
       throw new Error(`Token introspection request failed: HTTP ${res.status}`);
     }
 
-    const body = (await res.json()) as { active?: boolean };
-    return body.active === true;
+    const body = (await res.json()) as Record<string, unknown>;
+    if (body.active !== true) return { active: false };
+    if (typeof body.sub !== "string" || body.sub === "") return { active: true };
+    const identity = ["introspected", body.iss ?? null, body.client_id ?? null, body.sub];
+    return {
+      active: true,
+      callerId: createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
+    };
   }
 }
 
@@ -48,7 +71,7 @@ export class BearerIntrospector {
  */
 export function createBearerIntrospector(
   env: AuthEnv = process.env as AuthEnv,
-): ((jwt: string) => Promise<boolean>) | null {
+): ((jwt: string) => Promise<IntrospectedBearer>) | null {
   const introspectUrl = env.MCP_SVC_INTROSPECT_URL;
   if (!introspectUrl) return null;
 
@@ -64,5 +87,5 @@ export function createBearerIntrospector(
     clientId: env.MCP_SVC_CLIENT_ID,
     clientSecret: env.MCP_SVC_CLIENT_SECRET,
   });
-  return (jwt: string) => introspector.isActive(jwt);
+  return (jwt: string) => introspector.introspect(jwt);
 }
