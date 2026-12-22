@@ -87,8 +87,8 @@ Once status is `CERTIFIED`, these operations are available:
 |---|---|---|
 | Download PDF | `dossier_document_url` | Returns a presigned URL for the certified PDF |
 | Download ZIP | `dossier_package_url` | Returns a presigned URL for ZIP (PDF + evidence files) |
-| Manage visibility | `dossier_visibility` | Toggle public access to the certificate |
-| Delete certificate | `dossier_delete` | Permanent — cannot be undone |
+| Manage visibility | `dossier_visibility` | Toggle public access to the certificate. Anyone who asked for its withdrawal is emailed the answer |
+| Delete certificate | `dossier_delete` | Permanent — cannot be undone. Anyone who asked for its withdrawal is emailed |
 
 ## Linked evidence management
 

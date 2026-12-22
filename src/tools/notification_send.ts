@@ -126,7 +126,7 @@ export const notification_send = defineTool({
     readOnlyHint: false,
     destructiveHint: true,
     idempotentHint: false,
-    openWorldHint: false,
+    openWorldHint: true,
   },
   pollable: false,
   idempotencyWindowSeconds: 86400,

@@ -15,14 +15,14 @@ const inputSchema = rawInputSchema;
 
 export const dossier_delete = defineTool({
   name: "dossier_delete",
-  description: "Deletes a dossier. Available in DRAFT status (to discard before certification) or in CERTIFIED status (to permanently remove the certified dossier). Irreversible. Requires: caseFileId and dossierId.",
+  description: "Deletes a dossier. Available in DRAFT status (to discard before certification) or in CERTIFIED status (to permanently remove the certified dossier; anyone outside who had asked for its withdrawal is emailed that it was accepted). Irreversible. Requires: caseFileId and dossierId.",
   inputSchema,
   annotations: {
     title: "Dossier Delete",
     readOnlyHint: false,
     destructiveHint: true,
     idempotentHint: true,
-    openWorldHint: false,
+    openWorldHint: true,
   },
   pollable: false,
   idempotencyWindowSeconds: 60,

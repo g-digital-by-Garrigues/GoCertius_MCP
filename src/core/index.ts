@@ -50,6 +50,12 @@ export { safeDownload } from "./safe-fetch.js";
 export type { ServerConfig } from "./server.js";
 // Server wiring
 export { createServer, NON_OBJECT_SCHEMA_WRAPPER_KEY } from "./server.js";
+// Waiting for the outcome of an accepted operation (EAD Factory)
+export {
+  acceptedOperationPolling,
+  evidenceSealPolling,
+  isRefusal,
+} from "./tasks/accepted-polling.js";
 // Dossier certification as a bounded task (GoCertius, EAD Enterprise Suite)
 export { dossierCertificationPolling, startDossierExpress } from "./tasks/dossier-certification.js";
 export type { TaskState, TaskStatus } from "./tasks/index.js";
@@ -75,6 +81,8 @@ export {
   signatureRequestTerminal,
   upstreamEventName,
 } from "./tasks/sse-bridge.js";
+export { assertFileEvidenceGroup, requireFileEvidenceGroup } from "./tools/file-evidence-group.js";
+export { listsAsParameters } from "./tools/flat-query.js";
 export type {
   PollConfig,
   PollStatusCheck,
@@ -84,7 +92,13 @@ export type {
   ToolSpec,
 } from "./tools/index.js";
 // Tool authoring
-export { applyFieldGlosses, defineTool, globalRegistry, ToolRegistry } from "./tools/index.js";
+export {
+  applyFieldGlosses,
+  defineTool,
+  globalRegistry,
+  refuseOtherValues,
+  ToolRegistry,
+} from "./tools/index.js";
 export { normalizeResponseData } from "./tools/response-data.js";
 export { HttpTransport } from "./transport/http.js";
 export type { HttpRequestContext } from "./transport/request-context.js";

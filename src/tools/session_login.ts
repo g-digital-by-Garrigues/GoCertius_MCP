@@ -92,8 +92,8 @@ export const session_login = defineTool({
         upstream: err,
         remediation:
           "This will not clear on its own: check that the user key is current (user keys expire " +
-          "and can be revoked) — MCP_AUTH_USER_KEY, or the key your MCP client sends in " +
-          "Authorization: Bearer — and that MCP_API_BASE_URL points at the right API root. Do not " +
+          "and can be revoked) — MCP_AUTH_USER_KEY, or the User Key your MCP client " +
+          "sends — and that MCP_API_BASE_URL points at the right API root. Do not " +
           "call session_login in a loop.",
       });
     }
@@ -118,8 +118,8 @@ export const session_login = defineTool({
 
     return {
       authenticated: true,
-      // The only upstream credential this product accepts (product config authFlows).
-      flow: "user-key",
+      // The user key (product config authFlows), or sign-in with EADTrust ID on a hosted server (#143).
+      flow: ctx.signIn ?? "user-key",
       message: identityError
         ? "Session is active, but the caller identity could not be resolved — retry `session_info` or `profile_get`."
         : "Session is active.",

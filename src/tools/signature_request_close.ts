@@ -15,14 +15,14 @@ const inputSchema = rawInputSchema;
 
 export const signature_request_close = defineTool({
   name: "signature_request_close",
-  description: "Closes a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED, ending the signing process before every signatory has signed. Irreversible: confirm with your user first. Asynchronous: the request moves to CLOSING and the platform finishes the close afterwards, so poll signature_request_get until the status is no longer CLOSING. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body.",
+  description: "Closes a signature request that is ACTIVE, PARTIALLY_SIGNED or REJECTED, ending the signing process before every signatory has signed. Irreversible: confirm with your user first. Asynchronous: the request moves to CLOSING and the platform finishes the close afterwards, so poll signature_request_get until the status is no longer CLOSING; every participant is then emailed that the process has ended, with the signed copies if there are any. Requires: case_file_create → caseFileId, signature_request_create → requestId. Returns no body.",
   inputSchema,
   annotations: {
     title: "Signature Request Close",
     readOnlyHint: false,
     destructiveHint: true,
     idempotentHint: false,
-    openWorldHint: false,
+    openWorldHint: true,
   },
   pollable: false,
   idempotencyWindowSeconds: 60,

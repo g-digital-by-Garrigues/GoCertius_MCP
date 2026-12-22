@@ -9,8 +9,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import { z } from "zod";
 import { createClient, createConfig } from "../api/client/index.js";
-import { createEvidenceControllerRun } from "../api/sdk.gen.js";
-import { defineTool, httpRequestContext } from "../core/index.js";
+import { createEvidenceControllerRun, showEvidenceGroupControllerRun } from "../api/sdk.gen.js";
+import { defineTool, httpRequestContext, requireFileEvidenceGroup } from "../core/index.js";
 
 const MAX_FILE_BYTES = 1024 ** 3; // 1 GiB
 const MAX_BASE64_BYTES = 10 * 1024 * 1024; // ~10 MB decoded
@@ -21,7 +21,7 @@ export const evidence_upload = defineTool({
     "Uploads a local file as evidence in one step: computes its SHA-256, registers the evidence " +
     "record (custodyType INTERNAL = GoCertius stores the file), and uploads the bytes to S3 — no " +
     "manual hashing or PUT needed; returns uploaded:true. " +
-    "Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId. " +
+    "Requires: case_file_create → caseFileId, evidence_group_create → evidenceGroupId (a FILE group). " +
     "Provide EXACTLY ONE of `filePath` (absolute local path, stdio/local mode only) or " +
     "`contentBase64` (base64-encoded file content, ~10 MB max). " +
     "Use evidence_upload when the file is on the local machine; use evidence_create when you already " +
@@ -98,6 +98,13 @@ export const evidence_upload = defineTool({
       createConfig({
         baseUrl: process.env.MCP_API_BASE_URL ?? "https://api-gocertius.gocertius.io",
         headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+
+    await requireFileEvidenceGroup("evidence_upload", () =>
+      showEvidenceGroupControllerRun({
+        client: sdkClient,
+        path: { caseFileId, id: evidenceGroupId },
       }),
     );
 

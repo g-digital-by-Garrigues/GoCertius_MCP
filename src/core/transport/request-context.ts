@@ -14,14 +14,20 @@ export interface HttpRequestContext {
    * re-exchange after an upstream 401 — but it belongs to that caller's key, never to the server.
    */
   authSession?: AuthSession;
+  /** #143: `authSession` was opened from an EADTrust ID access token, not from a User Key. */
+  oauth?: boolean;
   /**
-   * SHA-256 of the credential the caller sent (its User Key or its token) — never the credential itself.
+   * Who is calling, as a SHA-256 — never the credential itself. Of the User Key; of the person, for an
+   * EADTrust ID sign-in (#143) or an introspected token that names its subject (E23, P5), so that renewing
+   * the token does not lose the caller's tasks; of the whole token otherwise.
    * Scopes the server's result caches to one caller (code review 2026-12-16): they were keyed by tool and
    * input alone, so on a shared server a second caller sending the same input within the window got the
-   * first caller's result. A hash of the whole credential, not a JWT `sub`: an unverified JWT's claims are
-   * the caller's to forge.
+   * first caller's result. Never the `sub` of a token nobody has verified: its claims are
+   * the caller's to forge. It also owns the caller's tasks (tasks/task-store.ts).
+   * Required: without it there is nobody to confine the caches and the task store to, and both refuse
+   * (server.ts `callerScopedKey`, tasks/task-store.ts `taskStoreForCaller`) rather than be shared.
    */
-  callerId?: string;
+  callerId: string;
   /** Per-request correlation ID (UUID v4 or forwarded X-Correlation-Id) */
   correlationId: string;
 }

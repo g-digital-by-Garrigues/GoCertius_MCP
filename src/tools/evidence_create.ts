@@ -10,14 +10,14 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { createClient, createConfig } from "../api/client/index.js";
-import { createEvidenceControllerRun } from "../api/sdk.gen.js";
-import { defineTool, safeDownload } from "../core/index.js";
+import { createEvidenceControllerRun, showEvidenceGroupControllerRun } from "../api/sdk.gen.js";
+import { defineTool, requireFileEvidenceGroup, safeDownload } from "../core/index.js";
 
 export const evidence_create = defineTool({
   name: "evidence_create",
   description:
     "Registers a NEW evidence record in an evidence group. Requires: evidence_group_create → " +
-    "evidenceGroupId, case_file_create → caseFileId. Generate a UUID v4 for `id`; compute the " +
+    "evidenceGroupId (a FILE group), case_file_create → caseFileId. Generate a UUID v4 for `id`; compute the " +
     "file's SHA-256 hex hash BEFORE calling. INTERNAL (default custodyType): the response " +
     "returns uploadFileUrl, a presigned S3 URL that expires. PUT the exact bytes to it with " +
     "header x-amz-checksum-sha256 set to the raw SHA-256 digest in base64 (not the hex), verify " +
@@ -50,7 +50,8 @@ export const evidence_create = defineTool({
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: true,
-    openWorldHint: false,
+    // `fileUrl`: the server downloads from whatever address it is given (#145).
+    openWorldHint: true,
   },
   pollable: false,
   idempotencyWindowSeconds: 60,
@@ -72,6 +73,13 @@ export const evidence_create = defineTool({
       createConfig({
         baseUrl: process.env.MCP_API_BASE_URL ?? "https://api-gocertius.gocertius.io",
         headers: { Authorization: `Bearer ${token}` },
+      }),
+    );
+
+    await requireFileEvidenceGroup("evidence_create", () =>
+      showEvidenceGroupControllerRun({
+        client: sdkClient,
+        path: { caseFileId, id: evidenceGroupId },
       }),
     );
 
