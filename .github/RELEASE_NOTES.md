@@ -1,59 +1,67 @@
-# GoCertius MCP v2.3.0
+# GoCertius MCP v3.0.0
 
-Over HTTP, the server now takes each caller's own user key. **Over stdio nothing changes**
-(npx, or a client that launches the server as a command): the same 99 tools, the same
-variables and commands. The n8n connector does not change.
+**Evidence is now of type FILE only.** That is why this is a major version: a client or a
+workflow that creates photo, video or web-plugin evidence groups stops working. Everything
+else keeps working: the same 99 tools and the same variables.
+
+## Breaking change
+
+**`evidence_group_create` accepts only `evidenceType: "FILE"`.** Any other type is refused
+before the platform is called. Photo, video and web-plugin evidence has to be captured in the
+GoCertius app or plugin. `FILE` is right for any file you already have, images and videos
+included.
+
+**The tools that add evidence refuse a group of another type**, for example one made in the
+app: `evidence_create` and `evidence_upload`. They read the group
+first and create nothing. Reading, listing and sealing those groups still works.
 
 ## Changed in the MCP server
 
-**Over HTTP, each caller sends its own user key.** In HTTP mode (`MCP_TRANSPORT=http`, the
-mode the Docker image starts in) every request to `/mcp` carries
-`Authorization: Bearer <your user key>`. The server exchanges the key with the platform for
-a session, keeps that session until shortly before it expires, and runs the request with
-it, so the server holds no credential of its own. Until now this mode accepted only a
-session token: a client that had a user key got `401` on every request, and so did the
-Docker image run with `-e MCP_AUTH_USER_KEY`.
+**More tools say that they reach somebody outside your account.** `openWorldHint` is now
+`true` in 14 tools: those that send notifications, invitations or notices of a change, and
+those that download a file from an address you give. Your client may ask you to confirm where
+it did not before. The descriptions now say who gets a message.
 
-- No header → `401`. A key the platform refuses (wrong, expired or revoked) → `401` with
-  `invalid_token`. The platform unreachable during the exchange → `503`.
-- The key never appears in the server's logs.
-- A session token in the header still works as before, except with `MCP_HTTP_PUBLIC=true`:
-  there it is refused unless token introspection or `MCP_ALLOW_UNVERIFIED_BEARER=true`
-  covers it.
-- `MCP_HTTP_PUBLIC=true` no longer needs token introspection to start, because the exchange
-  verifies every key. It still needs `MCP_ALLOWED_ORIGINS` or `MCP_ALLOWED_HOSTS`.
-- Over stdio the server signs in with `MCP_AUTH_USER_KEY`, as before.
+**One call can carry at most 50,000 elements**, about 5,000 recipients in one bulk call. Split
+larger ones.
 
-To run the image as an HTTP service:
+**Updated dependencies:** `@modelcontextprotocol/sdk` 1.32 and `zod` 4.6, which fix high
+severity advisories. Validation errors are worded differently.
+
+**Over HTTP** (`MCP_TRANSPORT=http`, the mode the Docker image starts in):
+
+- The user key is also taken without the word `Bearer`, as `Authorization: <key>` or as
+  `X-API-Key: <key>`. Two different credentials in one request get `400`.
+- A long-running task is visible only to the caller that started it.
+- A batch of more than 100 messages gets `400`.
+- Run one copy of the server: long-running tasks live in its memory.
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 gdigital/gocertius:2.3.0
+docker run --rm -p 127.0.0.1:8080:8080 gdigital/gocertius:3.0.0
 ```
-
-and point the client at `http://127.0.0.1:8080/mcp` with that header.
-
-**Over HTTP, cached results are kept per caller.** Two callers sending the same input to the
-same tool within its idempotency window (60 seconds for write tools, 24 hours for the replay
-of a long-running task) could get each other's result.
-
-**`/healthz` reports the real version.** Under the Docker image and `npx` it said `0.0.1`.
-
-**`session_login`'s error no longer says the server already retried three times**, which was
-no longer true.
-
-**The README no longer lists Smithery**, which closed its publishing on 31 October 2026.
 
 ## Changed in the n8n connector
 
-Nothing: the same operations, fields and credential. Its version follows the server's.
+**Evidence Group → Create** offers only **File** as the evidence type. Several descriptions
+now say who gets a message, and some on/off fields that read badly were corrected. Same
+operations and same credential.
 
 ## Upgrading the n8n connector
 
 <!-- N8N_UPGRADE -->
+### From 2.3.0
+
+**Check the nodes that create an evidence group.** The evidence type now offers only
+**File**. **Photo**, **Video** and **Web Plugin** are gone: that evidence has to be captured
+in the GoCertius app or plugin. If one of your nodes has one of those three, open it, choose
+**File** and save. **File** takes any file, images and videos included.
+
+If none of your nodes uses them, there is nothing to do. The credential and the operations do
+not change.
+
 ### From 2.2.0
 
-**Nothing to do.** Same operations, same fields, same credential: nothing in the connector
-changed in this version.
+The same as from 2.3.0: nothing else changed in the connector.
 
 ### From 2.1.3
 
