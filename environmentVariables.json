@@ -19,7 +19,7 @@
       "name": "MCP_ALLOWED_HOSTS"
     },
     {
-      "description": "Comma-separated allowed browser Origins (DNS-rebinding defense). Empty = reject any request carrying an Origin header; non-browser clients (CLI/SDK) send no Origin and are always allowed. Use '*' to allow all.",
+      "description": "Comma-separated web Origins allowed besides the platforms these servers are used from (Claude, ChatGPT, Microsoft Copilot, Harvey, Legora, n8n and others, with their subdomains), which always are (DNS-rebinding defense). A request with any other Origin gets a 403; one without the header (CLI, SDK, servers) is always allowed. Use '*' to allow all.",
       "isRequired": false,
       "isSecret": false,
       "name": "MCP_ALLOWED_ORIGINS"
