@@ -4,13 +4,13 @@
  * Photo, video and web-plugin evidence is captured in the app or the plugin. The tools that add evidence to a
  * group read it first and add nothing to one of another type. Reading, listing and sealing it stays allowed.
  */
-import { type SdkErrorEnvelope, toolError, upstreamFromSdkResponse } from "../errors/index.js";
+import { type SdkErrorEnvelope, toolRefusal, upstreamFromSdkResponse } from "../errors/index.js";
 
 /** Throws unless `type`, an evidence group's own, is FILE. */
 export function assertFileEvidenceGroup(operation: string, type: unknown): void {
   if (type === "FILE") return;
   const shown = typeof type === "string" && type !== "" ? type : "unknown";
-  throw toolError({
+  throw toolRefusal({
     operation,
     upstream: new Error(
       `This evidence group's type is ${shown}, not FILE: photo, video and web-plugin evidence can only be captured from the GoCertius app or plugin. Nothing was created or uploaded.`,

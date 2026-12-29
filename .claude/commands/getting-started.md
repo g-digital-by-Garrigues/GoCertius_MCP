@@ -102,6 +102,7 @@ appears without the key having expired is worth reporting rather than retrying.
 | Create a case file | `case_file_create` |
 | Rename a case file, or close / reopen it | `case_file_update` (`status: CLOSED` refuses new evidence groups and evidences until set back to `OPEN`) |
 | Certify evidence | See `/evidence-lifecycle` |
+| Finish an evidence whose file upload failed | `evidence_upload_url_create` with the same `hash` and the file — see `/evidence-lifecycle` |
 | Fix, delete or download an evidence or group | `evidence_update`, `evidence_delete`, `evidence_download_url`, `evidence_group_get` / `_update` / `_delete` — see `/evidence-lifecycle` |
 | Create a certified dossier | See `/dossier-lifecycle` |
 | Get documents signed | `signature_request_full` (the whole request in one call) — see `/signature-lifecycle` |

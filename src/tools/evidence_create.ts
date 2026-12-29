@@ -1,17 +1,22 @@
 // Custom tool: evidence_create — adds optional fileUrl parameter for automatic S3 upload.
-// When fileUrl is provided and custodyType is INTERNAL, the tool downloads the file and
-// uploads it to the presigned S3 URL, eliminating the need for a separate PUT call.
+// With fileUrl the tool downloads the file (through mcp-core's guarded resolver) and checks it against `hash`
+// BEFORE registering anything; with custodyType INTERNAL it then uploads it to the presigned URL.
 // n8n-http: POST /evidences
 // mcp-only-inputs: fileUrl
 // (`fileUrl` is handled in this file, not by the REST call: the n8n node must not offer it, or the
 // API ignores it and the record never gets its bytes — MCP_Market_Distribution#290.)
 // Paths are relative to the emitted location: dist-repos/gocertius/src/tools/
 
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { createClient, createConfig } from "../api/client/index.js";
 import { createEvidenceControllerRun, showEvidenceGroupControllerRun } from "../api/sdk.gen.js";
-import { defineTool, requireFileEvidenceGroup, safeDownload } from "../core/index.js";
+import {
+  assertFileHash,
+  defineTool,
+  registerEvidence,
+  requireFileEvidenceGroup,
+  uploadEvidenceFile,
+} from "../core/index.js";
 
 export const evidence_create = defineTool({
   name: "evidence_create",
@@ -22,8 +27,10 @@ export const evidence_create = defineTool({
     "returns uploadFileUrl, a presigned S3 URL that expires. PUT the exact bytes to it with " +
     "header x-amz-checksum-sha256 set to the raw SHA-256 digest in base64 (not the hex), verify " +
     "with evidence_get/evidence_list, and ONLY THEN call evidence_seal. Or pass `fileUrl` " +
-    "(public HTTPS, no redirects, max 1 GiB) and this tool downloads and uploads the file for " +
-    "you. EXTERNAL registers the hash only; use it only on purpose. WARNING: " +
+    "(public HTTPS, no redirects, max 1 GiB): the tool downloads the file, refuses before registering " +
+    "anything if it does not match `hash`, and uploads it. If the URL expired or the upload failed, " +
+    "finish it with evidence_upload_url_create: do not register it again. " +
+    "EXTERNAL registers the hash only; use it only on purpose. WARNING: " +
     "{code:'EvidenceCreateError'} can come back even when the evidence WAS persisted: check " +
     "evidence_list before retrying, and never reuse an id whose outcome is unknown.",
   inputSchema: z.object({
@@ -42,7 +49,7 @@ export const evidence_create = defineTool({
       .url()
       .optional()
       .describe(
-        "Optional public HTTPS URL to download and auto-upload to the returned uploadFileUrl (custodyType INTERNAL only). Omit this when you want the manual presigned-URL flow.",
+        "Optional public HTTPS URL of the file. It is checked against hash before anything is registered and, with custodyType INTERNAL, uploaded. Omit it when you want the manual presigned-URL flow.",
       ),
   }),
   annotations: {
@@ -83,44 +90,21 @@ export const evidence_create = defineTool({
       }),
     );
 
-    const response = await createEvidenceControllerRun({
-      client: sdkClient,
-      body: { id, title, fileName, hash, custodyType, caseFileId, evidenceGroupId } as any,
-    });
+    const evidence = { caseFileId, evidenceGroupId, id };
+    const file = fileUrl ? await ctx.files.resolve({ source: "url", url: fileUrl }) : undefined;
+    if (file) assertFileHash("evidence_create", file, hash);
 
-    if (response.error !== undefined) {
-      const msg =
-        typeof response.error === "object" && response.error !== null
-          ? JSON.stringify(response.error)
-          : String(response.error);
-      throw new Error(`evidence_create API error: ${msg}`);
+    const data = await registerEvidence("evidence_create", evidence, custodyType, () =>
+      createEvidenceControllerRun({
+        client: sdkClient,
+        body: { ...evidence, title, fileName, hash, custodyType },
+      }),
+    );
+    // EXTERNAL: the platform keeps the hash only, and there is nowhere to upload to.
+    if (!file || custodyType !== "INTERNAL") {
+      return Object.keys(data).length > 0 ? data : { id, status: "created" };
     }
-
-    const data = response.data as Record<string, unknown> | undefined;
-    const uploadFileUrl = data?.uploadFileUrl as string | undefined;
-
-    // Auto-upload if fileUrl provided and S3 URL available
-    if (fileUrl && uploadFileUrl && custodyType === "INTERNAL") {
-      const fileBuffer = await safeDownload(fileUrl);
-      const hashB64 = createHash("sha256").update(fileBuffer).digest("base64");
-
-      const uploadResponse = await fetch(uploadFileUrl, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "x-amz-checksum-sha256": hashB64,
-        },
-        body: new Uint8Array(fileBuffer),
-        signal: AbortSignal.timeout(120_000),
-      });
-
-      if (!uploadResponse.ok) {
-        throw new Error(`evidence_create: S3 upload failed (HTTP ${uploadResponse.status})`);
-      }
-
-      return { ...data, uploaded: true, uploadFileUrl: undefined };
-    }
-
-    return data ?? { id, status: "created" };
+    await uploadEvidenceFile("evidence_create", evidence, fileName, data.uploadFileUrl, file);
+    return { id, uploaded: true };
   },
 });

@@ -9,7 +9,7 @@ import {
   zCloseEvidenceGroupControllerRunBody,
   zCloseEvidenceGroupControllerRunPath,
 } from "../api/zod.gen.js";
-import { defineTool } from "../core/index.js";
+import { defineTool, upstreamFromSdkResponse } from "../core/index.js";
 
 const inputSchema = z.object({
   ...zCloseEvidenceGroupControllerRunPath.shape,
@@ -19,11 +19,12 @@ const inputSchema = z.object({
 export const evidence_seal = defineTool({
   name: "evidence_seal",
   description:
-    "Seals (closes) an evidence group. Requires: caseFileId, evidenceGroupId, and every INTERNAL " +
-    "evidence in the group already uploaded and verified (evidence_get/evidence_list). Set " +
-    "evidencesCount to the number of evidences in the group. ASYNC: the group goes OPEN → " +
-    "CLOSING → CLOSED; poll evidence_group_list until CLOSED, then use dossier_group_certify or " +
-    "dossier_evidence_link.",
+    "Seals (closes) an evidence group. Requires: caseFileId, evidenceGroupId, and EVERY evidence in the " +
+    "group COMPLETED: check evidence_list first. Sealed with one still IN_PROCESS, the group stays CLOSING " +
+    "until that one completes, and for ever if its file never arrives: finish it with " +
+    "evidence_upload_url_create, or evidence_delete it before sealing. Set evidencesCount to the number of " +
+    "evidences in the group. ASYNC: the group goes OPEN → CLOSING → CLOSED; poll evidence_group_list until " +
+    "CLOSED, then use dossier_group_certify or dossier_evidence_link.",
   inputSchema,
   annotations: {
     title: "Evidence Seal",
@@ -56,13 +57,7 @@ export const evidence_seal = defineTool({
       body: zCloseEvidenceGroupControllerRunBody.parse(inp),
     });
 
-    if (response.error !== undefined) {
-      const msg =
-        typeof response.error === "object" && response.error !== null && "message" in response.error
-          ? String(response.error.message)
-          : JSON.stringify(response.error);
-      throw new Error(msg);
-    }
+    if (response.error !== undefined) throw upstreamFromSdkResponse(response, "evidence_seal");
     return response.data;
   },
 });

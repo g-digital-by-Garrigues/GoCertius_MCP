@@ -21,17 +21,15 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:http";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CredentialRejectedError } from "../auth/errors.js";
 import type { IntrospectedBearer } from "../auth/introspect.js";
 import { protectedResourceMetadata, type RemoteOAuthSessions } from "../auth/oauth-resource.js";
 import { credentialHash, type RemoteUserKeySessions } from "../auth/remote-user-key.js";
 import { createLogger } from "../logger.js";
+import { packageVersion } from "../package-version.js";
 import { type HttpRequestContext, httpRequestContext } from "./request-context.js";
 
 const startedAt = Date.now();
@@ -102,37 +100,6 @@ function decodeJwtPayload(jwt: string): Record<string, unknown> | null {
  */
 export function looksLikeJwt(token: string): boolean {
   return token.split(".").length === 3;
-}
-
-/**
- * Version for /healthz, read from the package.json nearest to this module — the published package's own when
- * bundled into dist/server.js. `npm_package_version` exists only under `npm run` (and under `npx` it can name
- * the CALLER's project), so the Docker image and `node dist/server.js` reported "0.0.1" (#139).
- */
-let cachedPackageVersion: string | undefined;
-function packageVersion(): string {
-  if (cachedPackageVersion !== undefined) return cachedPackageVersion;
-  let version: string | undefined;
-  try {
-    let dir = dirname(fileURLToPath(import.meta.url));
-    for (let i = 0; i < 5 && version === undefined; i++) {
-      try {
-        const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as {
-          version?: unknown;
-        };
-        if (typeof pkg.version === "string") version = pkg.version;
-        break; // the nearest package.json decides, as it does for Node itself
-      } catch {
-        const parent = dirname(dir);
-        if (parent === dir) break;
-        dir = parent;
-      }
-    }
-  } catch {
-    // import.meta.url not a file URL — fall through to the defaults
-  }
-  cachedPackageVersion = version ?? process.env.npm_package_version ?? "0.0.1";
-  return cachedPackageVersion;
 }
 
 function isJwtExpired(jwt: string): boolean {
@@ -325,12 +292,74 @@ function csvEnv(name: string): string[] {
     .filter(Boolean);
 }
 
+/**
+ * The platforms these servers are used from: each domain, and any subdomain of it, over HTTPS. Their requests
+ * normally come from their own cloud without an Origin, but none of them says so in writing, and Anthropic's guide
+ * for connectors names a strict Origin check as a reason a connection fails. Accepting them opens nothing: every
+ * call still needs its own credential, sent in a header (no cookies), and the server gives browsers no CORS
+ * permission. Whole domains, because the vendors do not list their hosts (regions, workspaces).
+ */
+export const PLATFORM_DOMAINS = [
+  // Anthropic, OpenAI
+  "claude.ai",
+  "claude.com",
+  "anthropic.com",
+  "chatgpt.com",
+  "openai.com",
+  // Microsoft: Copilot, Copilot Studio, Teams, Microsoft 365, Power Platform, Azure AI Foundry, VS Code, GitHub
+  "microsoft.com",
+  "cloud.microsoft",
+  "office.com",
+  "powerapps.com",
+  "powerautomate.com",
+  "azure.com",
+  "vscode.dev",
+  "github.com",
+  // Legal assistants
+  "harvey.ai",
+  "legora.com",
+  "thomsonreuters.com",
+  "lexisnexis.com",
+  "lexis.com",
+  "vlex.com",
+  "luminance.com",
+  "spellbook.com",
+  // Other assistants
+  "google.com",
+  "mistral.ai",
+  "perplexity.ai",
+  "grok.com",
+  "x.ai",
+  "cursor.com",
+  // Automation
+  "n8n.cloud",
+  "n8n.io",
+  "make.com",
+  "zapier.com",
+  // Where the servers are published, and the sites that try them
+  "modelcontextprotocol.io",
+  "npmjs.com",
+  "docker.com",
+  "cline.bot",
+  "mcp.so",
+  "smithery.ai",
+  "glama.ai",
+  "pulsemcp.com",
+  "playground.ai.cloudflare.com",
+];
+
+function isPlatformOrigin(origin: string): boolean {
+  // An Origin is scheme and host, nothing more: anything else in it is not one.
+  const host = /^https:\/\/([a-z0-9.-]+)$/.exec(origin)?.[1];
+  return host !== undefined && PLATFORM_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
 /** DNS-rebinding defense: reject browser Origins not on the allow-list. Non-browser clients send no Origin and are allowed. */
 export function isOriginAllowed(req: IncomingMessage): boolean {
   const origin = req.headers.origin as string | undefined;
   if (!origin) return true; // CLIs / SDKs do not send Origin
   const allowed = csvEnv("MCP_ALLOWED_ORIGINS");
-  return allowed.includes("*") || allowed.includes(origin);
+  return allowed.includes("*") || allowed.includes(origin) || isPlatformOrigin(origin);
 }
 
 /** Option B (off by default): only enforced when MCP_ALLOWED_HOSTS is set or MCP_HTTP_PUBLIC=true. */
