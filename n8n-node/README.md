@@ -51,9 +51,10 @@ See the full lifecycle guide at: https://github.com/g-digital-by-Garrigues/n8n-n
 
 | Operation | Description |
 |---|---|
-| `evidence_create` | Registers a NEW evidence record in an evidence group. Requires: evidence_group_create → evidenceGroupId (a FILE group), case_file_create → caseFileId. Generate a UUID v4 for `ID`; compute the file's SHA-256 hex hash BEFORE calling. INTERNAL (default custodyType): the response returns uploadFileUrl, a presigned S3 URL that expires. PUT the exact bytes to it with header x-amz-checksum-sha256 set to the raw SHA-256 digest in base64 (not the hex), verify with evidence_get/evidence_list, and ONLY THEN call evidence_seal. EXTERNAL registers the hash only; use it only on purpose. WARNING: {code:'EvidenceCreateError'} can come back even when the evidence WAS persisted: check evidence_list before retrying, and never reuse an ID whose outcome is unknown. |
+| `evidence_create` | Registers a NEW evidence record in an evidence group. Requires: evidence_group_create → evidenceGroupId (a FILE group), case_file_create → caseFileId. Generate a UUID v4 for `ID`; compute the file's SHA-256 hex hash BEFORE calling. INTERNAL (default custodyType): the response returns uploadFileUrl, a presigned S3 URL that expires. PUT the exact bytes to it with header x-amz-checksum-sha256 set to the raw SHA-256 digest in base64 (not the hex), verify with evidence_get/evidence_list, and ONLY THEN call evidence_seal. If the URL expired or the upload failed, finish it with evidence_upload_url_create: do not register it again. EXTERNAL registers the hash only; use it only on purpose. WARNING: {code:'EvidenceCreateError'} can come back even when the evidence WAS persisted: check evidence_list before retrying, and never reuse an ID whose outcome is unknown. |
+| `evidence_upload_url_create` | Finishes the upload of an evidence that is already registered and has no file yet: its uploadFileUrl expired, or the upload was cut short. Requires: the evidence's ID, evidenceGroupId and caseFileId, and the fileName and SHA-256 hex hash it was registered with (evidence_get shows them). Returns a new uploadFileUrl and its expiration: PUT the exact bytes there with header x-amz-checksum-sha256 = base64 of the same SHA-256. It does not change the registered hash: for another file, evidence_delete this one and register a new one. Then poll evidence_get until COMPLETED. A group left CLOSING because this file never arrived closes once it does. |
 | `evidence_list` | Lists all evidence records in a specific evidence group. Use to review uploaded documents before sealing the group, or to find a specific evidenceId. Requires: caseFileId and evidenceGroupId. Returns paginated list with IDs, titles, status, and timestamps. |
-| `evidence_seal` | Seals (closes) an evidence group. Requires: caseFileId, evidenceGroupId, and every INTERNAL evidence in the group already uploaded and verified (evidence_get/evidence_list). Set evidencesCount to the number of evidences in the group. ASYNC: the group goes OPEN → CLOSING → CLOSED; poll evidence_group_list until CLOSED, then use dossier_group_certify or dossier_evidence_link. |
+| `evidence_seal` | Seals (closes) an evidence group. Requires: caseFileId, evidenceGroupId, and EVERY evidence in the group COMPLETED: check evidence_list first. Sealed with one still IN_PROCESS, the group stays CLOSING until that one completes, and for ever if its file never arrives: finish it with evidence_upload_url_create, or evidence_delete it before sealing. Set evidencesCount to the number of evidences in the group. ASYNC: the group goes OPEN → CLOSING → CLOSED; poll evidence_group_list until CLOSED, then use dossier_group_certify or dossier_evidence_link. |
 | `evidence_get` | Retrieves a specific evidence record. Requires: evidence_create → evidenceId, evidence_group_create → evidenceGroupId, case_file_create → caseFileId. Returns status (COMPLETED, IN_PROCESS or ERROR), hash, and tspTimestamp when certified. |
 | `evidence_group_create` | Creates an evidence group inside a case file. Requires: case_file_create → caseFileId. Generate a UUID v4 for `ID`. Set evidenceType to FILE, for any file, images and videos included. Returns evidenceGroupId. One group can contain multiple evidence records. |
 | `evidence_group_list` | Lists all evidence groups in a case file with their current status (OPEN, CLOSING, CLOSED). Use to find an existing group or check which groups are ready for sealing. Requires: caseFileId. |
@@ -165,6 +166,19 @@ This node requires a "GoCertius API" credential with the following fields:
 > **Need credentials?** Sign up or log in at [https://www.gocertius.io](https://www.gocertius.io).
 
 ## Upgrading
+
+### From 3.0.0
+
+**Nothing to do.** Your credential and your workflows keep working.
+
+**New operation: Evidence → Create Evidence Upload Url.** It gives a new upload URL for an
+evidence that is already registered and whose file never arrived. Use the file name and the
+hash the evidence was registered with, and add an HTTP Request node after it that PUTs the
+file's exact bytes to `uploadFileUrl`, with the header `x-amz-checksum-sha256` set to the base64 of
+the file's raw SHA-256 digest. A different file is refused at the upload.
+
+**Some ID fields said that the node fills them in, and it does not.** Their descriptions now
+ask you for the ID. What the operations do has not changed.
 
 ### From 2.3.0
 

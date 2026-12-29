@@ -1,54 +1,69 @@
-# GoCertius MCP v3.0.0
+# GoCertius MCP v3.1.0
 
-**Evidence is now of type FILE only.** That is why this is a major version: a client or a
-workflow that creates photo, video or web-plugin evidence groups stops working. Everything
-else keeps working: the same 99 tools and the same variables.
+You can finish the upload of an evidence whose file never arrived. One new tool, 100 in all;
+the other tools, their inputs and the variables are the same.
 
-## Breaking change
+## New tool
 
-**`evidence_group_create` accepts only `evidenceType: "FILE"`.** Any other type is refused
-before the platform is called. Photo, video and web-plugin evidence has to be captured in the
-GoCertius app or plugin. `FILE` is right for any file you already have, images and videos
-included.
+**`evidence_upload_url_create`** finishes an evidence that is registered and has no file yet,
+because its upload URL expired or the upload was cut short. With `file`, it uploads the file.
+Without it, it returns a new URL for you to upload to. It takes only the file whose hash the
+evidence was registered with.
 
-**The tools that add evidence refuse a group of another type**, for example one made in the
-app: `evidence_create` and `evidence_upload`. They read the group
-first and create nothing. Reading, listing and sealing those groups still works.
+Before, that evidence stayed `IN_PROCESS`, and a group sealed with it stayed `CLOSING`.
+
+## Check if you limit files
+
+**`evidence_create` and `evidence_upload` now respect `MCP_FILE_MAX_BYTES`,
+`MCP_FILE_URL_ALLOWED_HOSTS` and `MCP_FILE_ALLOWED_ROOTS`.** They ignored them. If you set any of
+the three, files that went through before may be refused. If you set none, nothing changes.
 
 ## Changed in the MCP server
 
-**More tools say that they reach somebody outside your account.** `openWorldHint` is now
-`true` in 14 tools: those that send notifications, invitations or notices of a change, and
-those that download a file from an address you give. Your client may ask you to confirm where
-it did not before. The descriptions now say who gets a message.
+**`evidence_create` with `fileUrl` checks the file first.** If it does not match `hash`, nothing
+is registered. Before, the evidence was left registered without its file.
 
-**One call can carry at most 50,000 elements**, about 5,000 recipients in one bulk call. Split
-larger ones.
+**If an upload fails after registering**, the error gives the evidence's id and how to finish it.
 
-**Updated dependencies:** `@modelcontextprotocol/sdk` 1.32 and `zod` 4.6, which fix high
-severity advisories. Validation errors are worded differently.
+**A repeated call no longer hides a change.** The server answers an identical call within 60
+seconds with the saved result. Setting a value to A, to B and back to A left it in B and
+answered OK. Now the third call runs. An immediate retry still does not run twice, and a
+saved result says that it is one.
 
-**Over HTTP** (`MCP_TRANSPORT=http`, the mode the Docker image starts in):
+**Only network failures are called "transient".** Other errors no longer invite the agent to
+retry the same call.
 
-- The user key is also taken without the word `Bearer`, as `Authorization: <key>` or as
-  `X-API-Key: <key>`. Two different credentials in one request get `400`.
-- A long-running task is visible only to the caller that started it.
-- A batch of more than 100 messages gets `400`.
-- Run one copy of the server: long-running tasks live in its memory.
+**The server states its real version** when a client connects. It said `1.0.0`.
+
+**Over HTTP** (`MCP_TRANSPORT=http`, the mode the Docker image starts in), requests from the web
+origins of the main AI platforms, automation tools and MCP directories are accepted without
+configuration. Any other origin is still refused unless you list it in
+`MCP_ALLOWED_ORIGINS`.
 
 ```bash
-docker run --rm -p 127.0.0.1:8080:8080 gdigital/gocertius:3.0.0
+docker run --rm -p 127.0.0.1:8080:8080 gdigital/gocertius:3.1.0
 ```
 
 ## Changed in the n8n connector
 
-**Evidence Group → Create** offers only **File** as the evidence type. Several descriptions
-now say who gets a message, and some on/off fields that read badly were corrected. Same
-operations and same credential.
+One new operation, **Evidence → Create Evidence Upload Url**, and clearer descriptions. Same credential.
 
 ## Upgrading the n8n connector
 
 <!-- N8N_UPGRADE -->
+### From 3.0.0
+
+**Nothing to do.** Your credential and your workflows keep working.
+
+**New operation: Evidence → Create Evidence Upload Url.** It gives a new upload URL for an
+evidence that is already registered and whose file never arrived. Use the file name and the
+hash the evidence was registered with, and add an HTTP Request node after it that PUTs the
+file's exact bytes to `uploadFileUrl`, with the header `x-amz-checksum-sha256` set to the base64 of
+the file's raw SHA-256 digest. A different file is refused at the upload.
+
+**Some ID fields said that the node fills them in, and it does not.** Their descriptions now
+ask you for the ID. What the operations do has not changed.
+
 ### From 2.3.0
 
 **Check the nodes that create an evidence group.** The evidence type now offers only
