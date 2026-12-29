@@ -14,9 +14,11 @@ export type { McpErrorContent, ToolErrorOpts } from "./errors/index.js";
 export {
   describeUpstreamError,
   inferRemediation,
+  isNetworkError,
   mapUpstreamError,
   mapZodError,
   toolError,
+  toolRefusal,
   UpstreamHttpError,
   upstreamFromSdkResponse,
 } from "./errors/index.js";
@@ -46,7 +48,7 @@ export type { SpanContext, ToolMetrics } from "./observability.js";
 export { metrics, withMetrics } from "./observability.js";
 export type { SafeDownloadOptions } from "./safe-fetch.js";
 // SSRF-safe download (E13)
-export { safeDownload } from "./safe-fetch.js";
+export { DownloadError, safeDownload } from "./safe-fetch.js";
 export type { ServerConfig } from "./server.js";
 // Server wiring
 export { createServer, NON_OBJECT_SCHEMA_WRAPPER_KEY } from "./server.js";
@@ -81,6 +83,12 @@ export {
   signatureRequestTerminal,
   upstreamEventName,
 } from "./tasks/sse-bridge.js";
+export type { EvidenceRef } from "./tools/evidence-file.js";
+export {
+  assertFileHash,
+  registerEvidence,
+  uploadEvidenceFile,
+} from "./tools/evidence-file.js";
 export { assertFileEvidenceGroup, requireFileEvidenceGroup } from "./tools/file-evidence-group.js";
 export { listsAsParameters } from "./tools/flat-query.js";
 export type {

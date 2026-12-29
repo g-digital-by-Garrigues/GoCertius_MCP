@@ -14,7 +14,7 @@ import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { isAbsolute, basename as pathBasename, resolve as pathResolve, sep } from "node:path";
 import { z } from "zod";
 import type { McpErrorContent } from "../errors/index.js";
-import { safeDownload } from "../safe-fetch.js";
+import { DownloadError, safeDownload } from "../safe-fetch.js";
 
 /** Shared file-input contract (P-A3). One instance reused by every tool field. */
 export const FileInput = z
@@ -330,7 +330,9 @@ export class FileResolver {
       throw new FileIngestionError(
         "url",
         err instanceof Error ? err.message : String(err),
-        "Ensure the URL is a public HTTPS resource that does not redirect and is within the size limit.",
+        err instanceof DownloadError && err.transient
+          ? "The file's server did not answer as expected. The same URL may work in a moment."
+          : "This URL will not work as it is. Give one that is public HTTPS, does not redirect and is within the size limit.",
       );
     }
 

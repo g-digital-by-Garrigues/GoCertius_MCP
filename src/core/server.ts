@@ -38,6 +38,7 @@ import { jwtExpiryMs } from "./auth/user-key.js";
 import {
   toolError as buildToolError,
   inferRemediation,
+  isToolRefusal,
   mapUpstreamError,
   mapZodError,
   missingCredentialsError,
@@ -47,6 +48,7 @@ import { createFileResolver, FileIngestionError } from "./files/index.js";
 import { buildIdempotencyKeyHeader, IdempotencyCache } from "./idempotency.js";
 import { createLogger } from "./logger.js";
 import { withMetrics } from "./observability.js";
+import { packageVersion } from "./package-version.js";
 import {
   DOSSIER_CERTIFICATION_FAILED_MESSAGE,
   dossierCertifiedResult,
@@ -75,9 +77,14 @@ import { HttpTransport, type RequestHandlerFactory } from "./transport/http.js";
 import { type HttpRequestContext, httpRequestContext } from "./transport/request-context.js";
 import { selectTransport } from "./transport/select.js";
 
-export interface ServerConfig {
+/** What the server tells its clients it is. Its version is the package's, never the caller's to give. */
+interface ServerInfo {
   name: string;
   version: string;
+}
+
+export interface ServerConfig {
+  name: string;
   tools: ToolSpec[];
   /**
    * E22 22-20: `false` when the product's API has no notifications SSE endpoint (EAD Factory). The bridge is
@@ -124,6 +131,74 @@ export function callerScopedKey(key: string, httpCtx: HttpRequestContext | undef
   }
   return `${httpCtx.callerId}:${key}`;
 }
+
+/** Whose results a write makes out of date: the credential behind the call; over stdio there is one. */
+function callerOf(httpCtx: HttpRequestContext | undefined): string {
+  return httpCtx?.callerId ?? "";
+}
+
+/** The platform said no, or the call never reached it: nothing has changed. */
+function changedNothing(err: unknown): boolean {
+  if (
+    err instanceof FileIngestionError ||
+    err instanceof HumanActionRequiredError ||
+    err instanceof CredentialRejectedError ||
+    isToolRefusal(err)
+  ) {
+    return true;
+  }
+  return err instanceof UpstreamHttpError && err.status >= 400 && err.status < 500;
+}
+
+/**
+ * Runs a tool and, when it is one that writes, drops what this caller had saved (IdempotencyCache.noteWrite).
+ * Also after a failure that does not say that nothing changed: a call that was cut short may have gone through.
+ */
+async function executeNotingWrites(
+  tool: ToolSpec,
+  input: unknown,
+  ctx: ToolContext,
+  saved: IdempotencyCache | undefined,
+  caller: string,
+): Promise<unknown> {
+  const writes = tool.annotations?.readOnlyHint !== true && !tool.operatesOnServerSession;
+  const began = saved?.beginWrite() ?? 0;
+  try {
+    const result = await tool.execute(input, ctx);
+    if (writes) saved?.noteWrite(caller, began);
+    return result;
+  } catch (err) {
+    if (writes && !changedNothing(err)) saved?.noteWrite(caller, began);
+    throw err;
+  }
+}
+
+/** A saved result, saying that it is one: the tool has not run again. */
+export function asSavedResult<T extends object>(result: T, savedAt?: number): T {
+  const { content, _meta } = result as { content?: unknown[]; _meta?: object };
+  const when =
+    savedAt === undefined
+      ? "earlier"
+      : `${Math.max(0, Math.round((Date.now() - savedAt) / 1000))} s ago`;
+  return {
+    ...result,
+    ...(content
+      ? {
+          content: [
+            ...content,
+            {
+              type: "text",
+              text: `Saved answer: this same call already ran ${when} and has NOT been run again. This is what it answered then.`,
+            },
+          ],
+        }
+      : {}),
+    _meta: { ..._meta, replayed: true },
+  };
+}
+
+/** Requests answered with a task that already existed, by their abort signal (the SDK copies the rest). */
+const replayedRequests = new WeakSet<object>();
 
 /** What to check when the credential behind a call is refused — the caller's header key or the server's own. */
 function credentialRemediation(httpCtx: HttpRequestContext | undefined): string {
@@ -289,6 +364,8 @@ function reportTaskCreationErrors({ server }: McpServer): void {
         const texts = (result.content ?? []).flatMap((c) => (c.type === "text" ? [c.text] : []));
         throw new McpError(ErrorCode.InvalidParams, texts.join("\n") || "The task was not created");
       }
+      const { signal } = extra as { signal?: object };
+      if (signal && replayedRequests.has(signal)) return asSavedResult(result);
       return result;
     });
   }) as typeof server.setRequestHandler;
@@ -296,7 +373,7 @@ function reportTaskCreationErrors({ server }: McpServer): void {
 
 /** An McpServer with every tool registered, keeping its tasks in `taskStore`. */
 function buildMcpServer(
-  info: Pick<ServerConfig, "name" | "version">,
+  info: ServerInfo,
   deps: ToolRegistrationDeps,
   taskStore: TaskStore,
 ): McpServer {
@@ -320,6 +397,7 @@ function buildMcpServer(
         deps.log,
         info.name,
         info.version,
+        deps.idempotency,
       );
     } else {
       registerSyncTool(
@@ -347,7 +425,7 @@ function buildMcpServer(
  * re-exported from index.ts.
  */
 export function createHttpRequestHandlerFactory(
-  info: Pick<ServerConfig, "name" | "version">,
+  info: ServerInfo,
   deps: ToolRegistrationDeps,
   taskStore: TaskStore,
 ): RequestHandlerFactory {
@@ -365,6 +443,7 @@ export function createHttpRequestHandlerFactory(
 
 export async function createServer(config: ServerConfig): Promise<void> {
   const log = createLogger();
+  const info: ServerInfo = { name: config.name, version: packageVersion() };
   const idempotency = new IdempotencyCache();
   const replays = new IdempotencyCache(MAX_REPLAYED_TASKS);
   // Process-wide, not per-session/per-request (Story 4.1): one instance keeps Tasks working
@@ -500,10 +579,10 @@ export async function createServer(config: ServerConfig): Promise<void> {
     // owner; the store is what hides a task from the others, so it is asked before listening.
     await assertTaskStoreIsolatesCallers(taskStore);
     transport.setRequestHandlerFactory(
-      createHttpRequestHandlerFactory(config, registrationDeps, taskStore),
+      createHttpRequestHandlerFactory(info, registrationDeps, taskStore),
     );
 
-    log.info({ transport: "http" }, `Starting ${config.name} v${config.version}`);
+    log.info({ transport: "http" }, `Starting ${info.name} v${info.version}`);
     await transport.start();
 
     process.on("SIGTERM", () => {
@@ -511,7 +590,7 @@ export async function createServer(config: ServerConfig): Promise<void> {
       process.exit(0);
     });
   } else {
-    const mcpServer = buildMcpServer(config, registrationDeps, taskStore);
+    const mcpServer = buildMcpServer(info, registrationDeps, taskStore);
     // A message the transport cannot read is skipped (not JSON-RPC) or ends the transport (over
     // STDIO_MAX_MESSAGE_BYTES). The SDK reports it here and nowhere else: unlogged, the server
     // would be gone for its client with nothing said.
@@ -519,7 +598,7 @@ export async function createServer(config: ServerConfig): Promise<void> {
       log.error({ err, transport: "stdio" }, "MCP transport error");
     };
 
-    log.info({ transport: "stdio" }, `Starting ${config.name} v${config.version}`);
+    log.info({ transport: "stdio" }, `Starting ${info.name} v${info.version}`);
     await mcpServer.connect(transport);
 
     process.on("SIGTERM", async () => {
@@ -566,8 +645,10 @@ export function registerSyncTool(
         IdempotencyCache.computeKey(tool.name, input as Record<string, unknown>),
         httpCtx,
       );
-      const cached = idempotency.get(tool.name, idempKey);
-      if (cached) return cached as ReturnType<typeof buildMcpResult>;
+      const cached = idempotency.find(tool.name, idempKey);
+      if (cached) {
+        return asSavedResult(cached.result as ReturnType<typeof buildMcpResult>, cached.savedAt);
+      }
       // ADR-A4-shaped key exposed to tools via ctx.getIdempotencyKey() (Story 4.5) —
       // distinct from idempKey above, which is the internal LRU cache key.
       const idempotencyKeyHeader = buildIdempotencyKeyHeader(pkg, version, tool.name, input);
@@ -622,7 +703,8 @@ export function registerSyncTool(
               idempotency,
               session,
             );
-            return withMetrics(tool.name, () => tool.execute(input, ctx), {
+            const run = () => executeNotingWrites(tool, input, ctx, idempotency, callerOf(httpCtx));
+            return withMetrics(tool.name, run, {
               ...(tool.pollable !== undefined ? { pollable: tool.pollable } : {}),
               transport,
             });
@@ -631,7 +713,13 @@ export function registerSyncTool(
           { authSession: session, canRefresh },
         );
         const mcpResult = buildMcpResult(result, tool.outputSchema !== undefined);
-        idempotency.set(tool.name, idempKey, mcpResult, tool.idempotencyWindowSeconds);
+        idempotency.set(
+          tool.name,
+          idempKey,
+          mcpResult,
+          tool.idempotencyWindowSeconds,
+          tool.keepSavedAnswer ? undefined : callerOf(httpCtx),
+        );
         return mcpResult;
       } catch (err) {
         if (isMcpError(err)) return err as ReturnType<typeof buildMcpResult>;
@@ -664,14 +752,22 @@ export function registerSyncTool(
 // Exported for test coverage of the pollable registration path (Story 1.3 review, D1).
 export function registerPollableTool(
   mcpServer: McpServer,
-  tool: ToolSpec,
+  declared: ToolSpec,
   authSession: AuthSession | null,
   replays: IdempotencyCache,
   sseBridge: SseBridge | null,
   log: ReturnType<typeof createLogger>,
   pkg: string,
   version: string,
+  /** The sync tools' saved results, which this tool's write makes out of date. */
+  saved?: IdempotencyCache,
 ): void {
+  // Runs in the background, in the async context of the request that created the task.
+  const tool: ToolSpec = {
+    ...declared,
+    execute: (input, ctx) =>
+      executeNotingWrites(declared, input, ctx, saved, callerOf(httpRequestContext.getStore())),
+  };
   const inputShape = extractZodShape(tool.inputSchema);
 
   mcpServer.experimental.tasks.registerToolTask(
@@ -754,6 +850,7 @@ export function registerPollableTool(
             { tool: tool.name },
             "Pollable replay within idempotency window — returning the original task",
           );
+          if (extra.signal) replayedRequests.add(extra.signal);
           return { task: replayedTask };
         }
 

@@ -1,13 +1,13 @@
 ---
 name: gocertius-suite-api
-version: 1.2.3
-updated: 2026-12-22
+version: 1.2.4
+updated: 2026-12-29
 description: 'Integration guide for the GoCertius / EAD Enterprise Suite REST API (one shared spec, two deployments). Covers authentication (long-lived user keys — the recommended flow — and password sessions), the case-file resource model incl. case-file update, and the exact ordered call sequences for evidence capture (incl. resumable large-file uploads on EAD Enterprise Suite, and evidence / evidence-group maintenance), dossier certification, e-signature (simple (interposition), advanced and with certificate; both deployments) incl. downloading the signed document + completion certificate, certified notifications (email/WhatsApp) incl. delivery certificates, and certified chats (incl. listing chats, messages and participants) — plus the company events stream (Server-Sent Events: how to subscribe, every event and its payload), enums, options, and known gotchas. Use when writing or debugging any code that talks to this API directly.'
 ---
 
 # GoCertius / EAD Enterprise Suite — API Integration Guide
 
-> **Skill version 1.2.3 — updated 2026-12-22.** See the [Changelog](#changelog) at the end. Authentication facts about the REST API are stated as of 2026-07-18; the user-key endpoints are being promoted to production (see §1). The 2026-11-26 revision adds e-signature on GoCertius, case-file update, large-file uploads, evidence and evidence-group maintenance, and chat listing. The 2026-12-10 revision adds the events stream (§2); the 2026-12-16 one corrects the express template note (§4); the 2026-12-22 one rewords the evidence types an integration must not create.
+> **Skill version 1.2.4 — updated 2026-12-29.** See the [Changelog](#changelog) at the end. Authentication facts about the REST API are stated as of 2026-07-18; the user-key endpoints are being promoted to production (see §1). The 2026-11-26 revision adds e-signature on GoCertius, case-file update, large-file uploads, evidence and evidence-group maintenance, and chat listing. The 2026-12-10 revision adds the events stream (§2); the 2026-12-16 one corrects the express template note (§4); the 2026-12-22 one rewords the evidence types an integration must not create.
 
 GoCertius and EAD Enterprise Suite are the **same API** behind two deployments. They share one OpenAPI contract and differ only in base URL and **which products each deployment has enabled**. Everything in this guide applies to both, but check the product table below before calling an endpoint — a resource that isn't enabled on your deployment won't work.
 
@@ -372,6 +372,8 @@ Evidence lives in a **group** (a batch sharing a capture type). Flow:
       { "evidencesCount":<n>, ...device/location? }
 ```
 Closing seals the group: OPEN → CLOSING → CLOSED (`evidencesCount` = the number of evidences in it). Device and geolocation fields on `close` are optional context that strengthens the evidential value. Processing is async — poll `GET .../evidences/{id}` until `status` is `COMPLETED` (its file is processed) and the group until it is `CLOSED` (bounded polling per §2.3: every ~5 s, max ~12 attempts).
+
+**Wait for every evidence to be `COMPLETED` before step 5.** A group closed with an evidence still `IN_PROCESS` stays `CLOSING` until that file arrives. If the URL of step 3 expired or the PUT was cut short, repeat steps 3 and 4 (this works on a `CLOSING` group too, which then closes by itself). The URL is always signed for the hash the evidence was **registered** with in step 2, whatever `hash` step 3 carries: a wrong one cannot be corrected, so delete the evidence and register another.
 
 | Option | Field | Values |
 |---|---|---|
@@ -838,6 +840,7 @@ GET /case-files/{cf}/chats/{chatId}/participants?filter[id]=…&page[number]=1&p
 
 ## Changelog
 
+- **1.2.4 — 2026-12-29.** Added (§3): every evidence has to be `COMPLETED` before its group is closed, how to finish an upload that failed, and that the upload URL is signed for the registered hash.
 - **1.2.3 — 2026-12-22.** **Added** who is emailed: every participant when a signature request is cancelled or closed, a participant corrected during the signing, and whoever asked for a dossier's withdrawal when it is recalled, denied or deleted.
 - **1.2.2 — 2026-12-22.** **Reworded** (evidence groups): `PHOTO`, `VIDEO` and `WEB_PLUGIN` are for the official app and browser extension. An integration uses `FILE` for any file, images and videos included.
 - **1.2.1 — 2026-12-16.** **Corrected** (§4, express): on EAD Enterprise, omitting `modelId` does not always answer `403`. The platform then uses the deployment's default template, and refuses the call (`403 Forbidden`) only when that template has no certificate in the requested `language`; an express call without `modelId` was certified live on 2026-12-16. Passing the `modelId` of an editable template stays the advice. Source: the platform's source (the build in production on 2026-12-16) and that live call.

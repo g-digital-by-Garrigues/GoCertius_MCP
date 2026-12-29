@@ -6,6 +6,7 @@
  * - LRU bounded at MAX_ENTRIES entries.
  * - Idempotency key auto-generated from (toolName, normalizedInput).
  * - Replay within window returns cached result without calling upstream.
+ * - A write drops its caller's earlier results of the short window (noteWrite): they may no longer be true.
  */
 
 import { createHash } from "node:crypto";
@@ -45,14 +46,38 @@ export const MAX_ENTRIES = 10_000;
 
 interface CacheEntry<T> {
   result: T;
+  savedAt: number;
   expiresAt: number;
+  /** Set on results a later write of the same caller makes out of date. */
+  caller?: string;
+  order: number;
 }
 
 export class IdempotencyCache<T = unknown> {
   private readonly lru: LRUCache<string, CacheEntry<T>>;
+  /** Per caller, when its latest finished write began, in the order of everything stored here. */
+  private readonly lastWrite: LRUCache<string, number>;
+  private order = 0;
 
   constructor(maxEntries = MAX_ENTRIES) {
     this.lru = new LRUCache({ max: maxEntries });
+    this.lastWrite = new LRUCache({ max: maxEntries });
+  }
+
+  /** Call it when a write begins, and give noteWrite what it returns. */
+  beginWrite(): number {
+    return ++this.order;
+  }
+
+  /**
+   * A write of this caller, begun at `began`, has changed something, or may have: its results of the short window (up to
+   * DEFAULT_WINDOW_SECONDS) no longer answer anything. Renaming to A, to B and to A again has to run three
+   * times. Longer windows are not touched: they are there so that a sending or a seal never runs twice.
+   * Nor is a result saved after the write began: the two ran at once, and a write that takes minutes in the
+   * background must not make the retry of a call that has just been answered run again.
+   */
+  noteWrite(caller: string, began: number): void {
+    this.lastWrite.set(caller, Math.max(began, this.lastWrite.get(caller) ?? 0));
   }
 
   /** AC3: Compute idempotency key from tool name + normalized input */
@@ -63,25 +88,41 @@ export class IdempotencyCache<T = unknown> {
 
   /** AC4: Return cached result if still within window */
   get(toolName: string, key: string): T | undefined {
+    return this.find(toolName, key)?.result;
+  }
+
+  /** As `get`, with the time the result was stored. */
+  find(toolName: string, key: string): { result: T; savedAt: number } | undefined {
     const cacheKey = `${toolName}:${key}`;
     const entry = this.lru.get(cacheKey);
     if (!entry) return undefined;
-    if (Date.now() > entry.expiresAt) {
+    const outOfDate =
+      entry.caller !== undefined && entry.order < (this.lastWrite.get(entry.caller) ?? 0);
+    if (outOfDate || Date.now() > entry.expiresAt) {
       this.lru.delete(cacheKey);
       return undefined;
     }
-    return entry.result;
+    return entry;
   }
 
-  /** Store result with window-specific TTL */
-  set(toolName: string, key: string, result: T, windowSeconds = DEFAULT_WINDOW_SECONDS): void {
+  /** Store result with window-specific TTL. `caller`: whose later writes make it out of date (see noteWrite). */
+  set(
+    toolName: string,
+    key: string,
+    result: T,
+    windowSeconds = DEFAULT_WINDOW_SECONDS,
+    caller?: string,
+  ): void {
     // A zero (or negative) window means "never cache": storing it would still answer a call that arrives
     // in the same millisecond, because get() only expires entries strictly after expiresAt.
     if (windowSeconds <= 0) return;
     const cacheKey = `${toolName}:${key}`;
     this.lru.set(cacheKey, {
       result,
+      savedAt: Date.now(),
       expiresAt: Date.now() + windowSeconds * 1000,
+      order: ++this.order,
+      ...(caller !== undefined && windowSeconds <= DEFAULT_WINDOW_SECONDS ? { caller } : {}),
     });
   }
 

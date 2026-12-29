@@ -26,6 +26,8 @@ export const signature_request_resend = defineTool({
   },
   pollable: false,
   idempotencyWindowSeconds: 60,
+  // Each run messages people: a retry gets the saved answer whatever was written in between.
+  keepSavedAnswer: true,
   async execute(input, ctx) {
     const token = ctx.auth?.token ?? "";
     const sdkClient = createClient(

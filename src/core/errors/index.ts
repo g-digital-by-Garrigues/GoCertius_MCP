@@ -74,6 +74,19 @@ export function toolError(opts: ToolErrorOpts): McpErrorContent {
   };
 }
 
+const refusals = new WeakSet<object>();
+
+/** A `toolError` of a tool that has changed nothing yet: it refused the call before writing. */
+export function toolRefusal(opts: ToolErrorOpts): McpErrorContent {
+  const err = toolError(opts);
+  refusals.add(err);
+  return err;
+}
+
+export function isToolRefusal(err: unknown): boolean {
+  return typeof err === "object" && err !== null && refusals.has(err);
+}
+
 /**
  * AC1: Zod validation failure → structured 4-part message.
  * Format: field | constraint | example | related tool
@@ -169,8 +182,18 @@ export function mapUpstreamError(err: unknown, opts?: UpstreamErrorOpts): McpErr
     };
   }
 
-  // Network / unknown error (AC5)
   const msg = err instanceof Error ? err.message : "Unknown error communicating with upstream";
+  // Only a network failure is worth repeating as it is. Everything else used to be called transient too, and
+  // an agent told to "retry in a moment" repeated for ever a call that could never work.
+  if (!isNetworkError(err)) {
+    const advice = "Read the reason before calling again: the same call may well fail again.";
+    return {
+      isError: true,
+      content: [{ type: "text", text: `Operation ${operation} failed: ${msg}\n${advice}` }],
+      structuredContent: { operation, message: msg, remediation: { text: advice } },
+    };
+  }
+  // Network failure (AC5)
   const text = `Network error on ${operation}: ${msg}\nThis is a transient failure — retry in a moment.`;
   return {
     isError: true,
@@ -181,6 +204,21 @@ export function mapUpstreamError(err: unknown, opts?: UpstreamErrorOpts): McpErr
       remediation: { text: "Transient network failure — retry in a moment." },
     },
   };
+}
+
+const NETWORK_ERROR_CODES =
+  /^(ECONN(RESET|REFUSED|ABORTED)|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|E(HOST|NET)UNREACH|UND_ERR_\w+)$/;
+
+/** True when no answer came back: the connection failed, broke or ran out of time. */
+export function isNetworkError(err: unknown): boolean {
+  for (let e = err, depth = 0; e instanceof Error && depth < 5; e = e.cause, depth++) {
+    if (e.name === "TimeoutError" || e.name === "AbortError") return true;
+    // What Node's fetch says of any connection failure; the reason is in `cause`.
+    if (e instanceof TypeError && e.message === "fetch failed") return true;
+    const { code } = e as { code?: unknown };
+    if (typeof code === "string" && NETWORK_ERROR_CODES.test(code)) return true;
+  }
+  return false;
 }
 
 /** True when an error is an upstream HTTP 401 (used to drive auth refresh-retry, Story 2.2). */

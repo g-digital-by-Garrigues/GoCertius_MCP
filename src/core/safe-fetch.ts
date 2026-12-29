@@ -18,6 +18,17 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 
+/** Why a download did not happen. `transient`: the same URL may work later; otherwise it never will. */
+export class DownloadError extends Error {
+  constructor(
+    message: string,
+    public readonly transient = false,
+  ) {
+    super(message);
+    this.name = "DownloadError";
+  }
+}
+
 export interface SafeDownloadOptions {
   /** Maximum bytes to download before aborting. Default 1 GiB. */
   maxBytes?: number;
@@ -84,25 +95,30 @@ export async function safeDownload(url: string, opts: SafeDownloadOptions = {}):
   try {
     parsed = new URL(url);
   } catch {
-    throw new Error("fileUrl rejected: not a valid URL");
+    throw new DownloadError("fileUrl rejected: not a valid URL");
   }
 
   const allowInsecure = process.env.MCP_ALLOW_INSECURE_FILE_URL === "true";
   if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && allowInsecure)) {
-    throw new Error("fileUrl rejected: only HTTPS URLs are allowed");
+    throw new DownloadError("fileUrl rejected: only HTTPS URLs are allowed");
   }
 
   // Strip IPv6 brackets that the URL API keeps on `hostname`.
   const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (BLOCKED_HOSTNAMES.has(hostname)) {
-    throw new Error("fileUrl rejected: resolves to a private/internal address");
+    throw new DownloadError("fileUrl rejected: resolves to a private/internal address");
   }
 
   // Resolve ALL addresses and reject if ANY is private/internal — done before
   // any TCP connection is opened.
-  const addresses = await lookup(hostname, { all: true });
+  const addresses = await lookup(hostname, { all: true }).catch((err: NodeJS.ErrnoException) => {
+    throw new DownloadError(
+      `fileUrl download failed: the host ${hostname} could not be resolved`,
+      err.code === "EAI_AGAIN",
+    );
+  });
   if (addresses.length === 0 || addresses.some((a) => isPrivateAddress(a.address))) {
-    throw new Error("fileUrl rejected: resolves to a private/internal address");
+    throw new DownloadError("fileUrl rejected: resolves to a private/internal address");
   }
 
   let response: Response;
@@ -116,7 +132,10 @@ export async function safeDownload(url: string, opts: SafeDownloadOptions = {}):
   }
 
   if (!response.ok) {
-    throw new Error(`fileUrl download failed (HTTP ${response.status})`);
+    throw new DownloadError(
+      `fileUrl download failed (HTTP ${response.status})`,
+      response.status >= 500 || response.status === 429,
+    );
   }
 
   // Fast-path reject using content-length, but never trust it as the only guard.
@@ -124,14 +143,14 @@ export async function safeDownload(url: string, opts: SafeDownloadOptions = {}):
   if (contentLength !== null) {
     const len = Number(contentLength);
     if (Number.isFinite(len) && len > maxBytes) {
-      throw new Error(`fileUrl download exceeded ${formatLimit(maxBytes)} limit`);
+      throw new DownloadError(`fileUrl download exceeded ${formatLimit(maxBytes)} limit`);
     }
   }
 
   if (!response.body) {
     const buf = Buffer.from(await response.arrayBuffer());
     if (buf.byteLength > maxBytes) {
-      throw new Error(`fileUrl download exceeded ${formatLimit(maxBytes)} limit`);
+      throw new DownloadError(`fileUrl download exceeded ${formatLimit(maxBytes)} limit`);
     }
     return buf;
   }
@@ -147,7 +166,7 @@ export async function safeDownload(url: string, opts: SafeDownloadOptions = {}):
         total += value.byteLength;
         if (total > maxBytes) {
           await reader.cancel();
-          throw new Error(`fileUrl download exceeded ${formatLimit(maxBytes)} limit`);
+          throw new DownloadError(`fileUrl download exceeded ${formatLimit(maxBytes)} limit`);
         }
         chunks.push(Buffer.from(value));
       }
@@ -165,10 +184,13 @@ function mapFetchError(err: unknown, timeoutMs: number): Error {
   const message = err instanceof Error ? err.message : String(err);
   const cause = err instanceof Error && err.cause instanceof Error ? err.cause.message : "";
   if (name === "TimeoutError" || name === "AbortError") {
-    return new Error(`fileUrl download timed out after ${Math.round(timeoutMs / 1000)}s`);
+    return new DownloadError(
+      `fileUrl download timed out after ${Math.round(timeoutMs / 1000)}s`,
+      true,
+    );
   }
   if (/redirect/i.test(message) || /redirect/i.test(cause)) {
-    return new Error("fileUrl rejected: the URL must not redirect");
+    return new DownloadError("fileUrl rejected: the URL must not redirect");
   }
-  return new Error(`fileUrl download failed: ${message}`);
+  return new DownloadError(`fileUrl download failed: ${message}`, true);
 }

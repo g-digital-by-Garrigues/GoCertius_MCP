@@ -5,14 +5,19 @@
 // product.config customOnlyTools (STR-E13-05).
 // Paths are relative to the emitted location: dist-repos/gocertius/src/tools/
 
-import { createHash, randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { createClient, createConfig } from "../api/client/index.js";
 import { createEvidenceControllerRun, showEvidenceGroupControllerRun } from "../api/sdk.gen.js";
-import { defineTool, httpRequestContext, requireFileEvidenceGroup } from "../core/index.js";
+import {
+  defineTool,
+  FileIngestionError,
+  httpRequestContext,
+  registerEvidence,
+  requireFileEvidenceGroup,
+  uploadEvidenceFile,
+} from "../core/index.js";
 
-const MAX_FILE_BYTES = 1024 ** 3; // 1 GiB
 const MAX_BASE64_BYTES = 10 * 1024 * 1024; // ~10 MB decoded
 
 export const evidence_upload = defineTool({
@@ -27,8 +32,8 @@ export const evidence_upload = defineTool({
     "Use evidence_upload when the file is on the local machine; use evidence_create when you already " +
     "have the SHA-256 hash, need to inspect/use uploadFileUrl manually, or have a public fileUrl. " +
     "After this tool succeeds, verify with evidence_get/evidence_list and only then call evidence_seal. " +
-    "If this tool fails before returning an evidence id, check evidence_list before retrying; if retrying " +
-    "manually, use evidence_create with a fresh UUID. Local files must be under 1 GiB.",
+    "If the upload fails, the error gives the evidence's id: finish it with evidence_upload_url_create and do " +
+    "not upload the file again here, which would register a second evidence. Local files must be under 1 GiB.",
   inputSchema: z
     .object({
       caseFileId: z.string().uuid().describe("UUID of the case file"),
@@ -72,25 +77,24 @@ export const evidence_upload = defineTool({
 
     // Security: an HTTP (multi-user) server must never read arbitrary local paths.
     if (filePath && httpRequestContext.getStore()) {
-      throw new Error("filePath is only available in stdio (local) mode — use contentBase64");
+      throw new FileIngestionError(
+        "path",
+        "filePath only works when the server runs on your own machine, and this one is remote",
+        "Send the content in contentBase64 (~10 MB max), or use evidence_create with a public fileUrl.",
+      );
     }
-
-    let fileBuffer: Buffer;
-    if (filePath) {
-      const info = await stat(filePath);
-      if (info.size > MAX_FILE_BYTES) {
-        throw new Error("evidence_upload: file exceeds the 1 GiB limit");
-      }
-      fileBuffer = await readFile(filePath);
-    } else {
-      fileBuffer = Buffer.from(contentBase64 ?? "", "base64");
-      if (fileBuffer.byteLength > MAX_BASE64_BYTES) {
-        throw new Error("evidence_upload: contentBase64 exceeds the ~10 MB limit");
-      }
+    const file = await ctx.files.resolve(
+      filePath
+        ? { source: "path", path: filePath }
+        : { source: "base64", filename: fileName, contentBase64: contentBase64 ?? "" },
+    );
+    if (!filePath && file.size > MAX_BASE64_BYTES) {
+      throw new FileIngestionError(
+        "base64",
+        "contentBase64 exceeds the ~10 MB limit",
+        "Use evidence_create with a public fileUrl, or filePath when the server runs on your machine.",
+      );
     }
-
-    const hashHex = createHash("sha256").update(fileBuffer).digest("hex");
-    const hashB64 = createHash("sha256").update(fileBuffer).digest("base64");
     const id = randomUUID();
 
     const token = ctx.auth?.token ?? "";
@@ -108,46 +112,14 @@ export const evidence_upload = defineTool({
       }),
     );
 
-    const response = await createEvidenceControllerRun({
-      client: sdkClient,
-      body: {
-        id,
-        title,
-        fileName,
-        hash: hashHex,
-        custodyType: "INTERNAL",
-        caseFileId,
-        evidenceGroupId,
-      } as any,
-    });
-
-    if (response.error !== undefined) {
-      const msg =
-        typeof response.error === "object" && response.error !== null
-          ? JSON.stringify(response.error)
-          : String(response.error);
-      throw new Error(`evidence_upload API error: ${msg}`);
-    }
-
-    const data = response.data as Record<string, unknown> | undefined;
-    const uploadFileUrl = data?.uploadFileUrl as string | undefined;
-    if (!uploadFileUrl) {
-      throw new Error("evidence_upload: API did not return an uploadFileUrl");
-    }
-
-    const uploadResponse = await fetch(uploadFileUrl, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/octet-stream",
-        "x-amz-checksum-sha256": hashB64,
-      },
-      body: new Uint8Array(fileBuffer),
-      signal: AbortSignal.timeout(120_000),
-    });
-    if (!uploadResponse.ok) {
-      throw new Error(`evidence_upload: S3 upload failed (HTTP ${uploadResponse.status})`);
-    }
-
-    return { id, hash: hashHex, uploaded: true };
+    const evidence = { caseFileId, evidenceGroupId, id };
+    const data = await registerEvidence("evidence_upload", evidence, "INTERNAL", () =>
+      createEvidenceControllerRun({
+        client: sdkClient,
+        body: { ...evidence, title, fileName, hash: file.sha256, custodyType: "INTERNAL" },
+      }),
+    );
+    await uploadEvidenceFile("evidence_upload", evidence, fileName, data.uploadFileUrl, file);
+    return { id, hash: file.sha256, uploaded: true };
   },
 });

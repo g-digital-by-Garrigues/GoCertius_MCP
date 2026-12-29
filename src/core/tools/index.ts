@@ -242,6 +242,12 @@ export interface ToolSpec<I extends ZodType = ZodType> {
   /** Dedup window: 60s for sync, 86400 for pollable (NFR-R-004) */
   idempotencyWindowSeconds?: number;
   /**
+   * True for a tool with the short window that messages people each time it runs. Another write normally drops
+   * the saved answers of that window (IdempotencyCache.noteWrite); this tool's stays, so that a retry never
+   * sends again.
+   */
+  keepSavedAnswer?: boolean;
+  /**
    * Whether this tool needs an upstream token. Default true. Set false for
    * bootstrap/meta tools that need no credential at all (e.g. a help tool). Drives
    * the missing-credential fail-soft guard (see `toolRequiresAuth`).
